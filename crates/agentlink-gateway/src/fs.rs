@@ -114,7 +114,12 @@ pub fn confine(root: &Path, requested: &Path) -> Result<PathBuf, ConfineError> {
         root_canon.join(requested)
     };
     let lexical = normalize(&candidate);
-    if !is_inside(&root_canon, &lexical) {
+    // A relative request was joined onto the canonical root, so a textual
+    // prefix check is exact. An absolute request may use a different spelling
+    // of the same place (Windows 8.3 short names such as `RUNNER~1`, or a
+    // symlinked prefix), which only canonicalisation can resolve: it is
+    // checked against the canonical root below, before anything is touched.
+    if !requested.is_absolute() && !is_inside(&root_canon, &lexical) {
         return Err(ConfineError::Outside);
     }
     if lexical.exists() || lexical.symlink_metadata().is_ok() {
@@ -234,6 +239,73 @@ mod tests {
         assert_eq!(read["content"], "two\n");
     }
 
+    /// An absolute path that spells the root differently from its canonical
+    /// form (a symlinked prefix on Unix) must still resolve inside the root,
+    /// and `..` through that spelling must still be refused.
+    #[cfg(unix)]
+    #[test]
+    fn absolute_path_through_an_alternate_root_spelling_is_confined() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir_all(real.join("root")).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let root = link.join("root");
+        let inside = link.join("root").join("notes.txt");
+        let ok = confine(&root, &inside).unwrap();
+        assert!(ok.ends_with("real/root/notes.txt"), "{ok:?}");
+        let escape = link.join("root").join("..").join("outside.txt");
+        assert!(matches!(
+            confine(&root, &escape),
+            Err(super::ConfineError::Outside)
+        ));
+        let sibling = link.join("other").join("x.txt");
+        assert!(matches!(
+            confine(&root, &sibling),
+            Err(super::ConfineError::Outside)
+        ));
+    }
+
+    /// Windows 8.3 short names (`RUNNER~1`) spell the same place as the long
+    /// canonical root. Skipped when the volume has no short names.
+    #[cfg(windows)]
+    #[test]
+    fn absolute_path_using_8_3_short_names_is_confined() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("a-long-directory-name").join("root");
+        fs::create_dir_all(&root).unwrap();
+        use std::os::windows::process::CommandExt;
+        // `%~sI` expands a path to its short (8.3) form.
+        let short = std::process::Command::new("cmd")
+            .raw_arg(format!(
+                "/C for %I in (\"{}\") do @echo %~sI",
+                root.display()
+            ))
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|text| text.trim().to_string())
+            .unwrap_or_default();
+        if !std::path::Path::new(&short).is_dir()
+            || short.eq_ignore_ascii_case(&root.display().to_string())
+            || !short.contains('~')
+        {
+            eprintln!("skipped: no 8.3 short name for {root:?} (got {short:?})");
+            return;
+        }
+        let short_root = std::path::PathBuf::from(&short);
+        let inside = short_root.join("notes.txt");
+        assert!(
+            confine(&root, &inside).is_ok(),
+            "short spelling: {inside:?}"
+        );
+        assert!(confine(&short_root, &root.join("notes.txt")).is_ok());
+        let escape = short_root.join("..").join("outside.txt");
+        assert!(matches!(
+            confine(&root, &escape),
+            Err(super::ConfineError::Outside)
+        ));
+    }
     #[cfg(unix)]
     #[test]
     fn refuses_symlink_that_escapes_the_root() {

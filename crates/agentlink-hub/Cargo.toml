@@ -11,9 +11,11 @@ name = "agentlink-hub"
 path = "src/main.rs"
 
 [dependencies]
+agentlink-pairing = { path = "../agentlink-pairing" }
 agentlink-core = { path = "../agentlink-core" }
 agentlink-gateway = { path = "../agentlink-gateway" }
 agentlink-protocol = { path = "../agentlink-protocol" }
+async-trait = "0.1"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"

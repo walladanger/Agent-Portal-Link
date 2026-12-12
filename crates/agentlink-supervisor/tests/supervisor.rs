@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agentlink_agents::EnvValue;
@@ -11,14 +12,21 @@ use agentlink_supervisor::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, TASK_NAME,
 };
 
+// Windows `SystemTime` ticks coarsely (tens of ms), so two tests that start in
+// the same tick would otherwise share one scratch dir and the first to finish
+// would delete it out from under the other. The per-process sequence keeps
+// every call unique regardless of clock resolution.
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn scratch() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "agentlink-supervisor-{}-{}",
+        "agentlink-supervisor-{}-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -154,7 +162,9 @@ async fn stderr_is_redacted_into_the_runtime_log() {
     let mut events = supervisor.subscribe();
     let started = supervisor.start(req).await.unwrap();
     wait_for_exit(&mut events, &started.info.runtime_id).await;
-    let text = fs::read_to_string(&started.info.log_path).unwrap();
+    // The exit event fires when the process dies; the stderr copy task flushes
+    // on its own schedule, so wait for the redacted line to land.
+    let text = wait_for_log(&started.info.log_path, "[redacted]").await;
     assert!(text.contains("[redacted]"), "{text}");
     assert!(!text.contains("SECRET123"), "{text}");
     assert!(!text.contains("alk_test"), "{text}");
@@ -395,6 +405,19 @@ async fn wait_until(mut pred: impl FnMut() -> bool, timeout: Duration) {
     while !pred() {
         if std::time::Instant::now() > deadline {
             return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Read a runtime log, waiting for `needle` to appear. A process exit does not
+/// imply the stderr copy task has flushed, so reading once races the writer.
+async fn wait_for_log(path: &std::path::Path, needle: &str) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = fs::read_to_string(path).unwrap_or_default();
+        if text.contains(needle) || tokio::time::Instant::now() > deadline {
+            return text;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

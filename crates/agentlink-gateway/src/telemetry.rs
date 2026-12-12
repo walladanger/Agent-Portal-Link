@@ -421,11 +421,14 @@ mod tests {
         assert!(snapshot.available);
         assert_eq!(snapshot.aggregate_total_mib, 24_576);
         assert_eq!(snapshot.aggregate_free_mib, 23_552);
-        assert_eq!(snapshot.host.as_ref().map(|h| h.total_mib), Some(65536));
-        assert_eq!(
-            snapshot.host.as_ref().and_then(|h| h.cpu_load_pct),
-            Some(17)
-        );
+        #[cfg(windows)]
+        {
+            assert_eq!(snapshot.host.as_ref().map(|h| h.total_mib), Some(65536));
+            assert_eq!(
+                snapshot.host.as_ref().and_then(|h| h.cpu_load_pct),
+                Some(17)
+            );
+        }
 
         let plan = telemetry.plan_vram(30_000, Some(0)).await;
         assert!(!plan.fits);

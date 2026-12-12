@@ -200,10 +200,79 @@ Matched to `agent-portal` `lib/local-ai/{client,parsers}.ts`:
    TLS; nothing here opens a non-loopback port.
 2. Set `OPENCODE_SERVER_PASSWORD` and `AGENTLINK_LLAMACPP_KEY_FILE` in the hub's
    service environment so the adapters authenticate.
-3. Point the Portal at the tunnel URL and hand it the owner key, or wire the
-   pairing store into the hub so paired device tokens replace the owner key.
+3. Pair the phone through the tray flow. The hub now accepts persisted paired
+   device tokens, but `pair.start` is still a tray IPC placeholder, so do not
+   treat phone pairing as end-to-end until that flow is wired and verified.
 4. Live write verification (load/unload/pull, task submission) against the real
    runtimes — deliberately not run here to avoid disturbing running inference.
+
+## Stage 3 — independent review remediation
+
+Fixes for the blockers raised in the independent review; each has a regression
+test using synthetic fixtures.
+
+| Review finding | Fix | Regression test |
+| --- | --- | --- |
+| Owner key had 64-bit entropy on Windows and unchecked ACLs | `random_token` uses `getrandom` (BCryptGenRandom / getrandom(2)); key files are restricted and verified before use, and startup fails closed otherwise | `owner_key_permission_tests` — Everyone-readable file, inherited-ACE file, 0644 file refused; created key verified |
+| Assignment claimed `completed` without persisting routing | `assignments.rs` stores the routing after a successful load; status returns it; a write failure is reported, not swallowed | `assignment_is_persisted_and_reported_in_status` |
+| OpenCode accepted a task model but never sent it | session create carries `model: {id, providerID}`; half a pair is a 400 | `opencode_sends_a_pinned_model_on_session_create`, `opencode_refuses_half_a_model_selection` |
+| Idempotency key was global and omitted the provider | reservation key = token + exact route (provider/agent/task) + caller key; fingerprint over that route and body | `idempotency_keys_do_not_cross_providers_or_clients` |
+| Failed requests left the key pending | every adapter error path releases the reservation | `failed_operations_release_their_idempotency_key` |
+| Audit logged the raw caller key | only `idempotent: true/false` is recorded | `audit_never_records_the_caller_idempotency_key` |
+| Capabilities overstated tool calling, split GPU, context, GGUF | capabilities now come from the adapters; no capability is inferred from `load` | `provider_rows_satisfy_the_portal_parser`, capability assertions |
+| Release built only the security crate; staging silently staged docs | release tests and builds `agentlink-hub`; staging requires `agentlink-hub.exe` and writes `payload.json` | staging run stages the hub and creates the manifest; a stage without the binary fails with a clear error |
+
+### Verification (this stage)
+
+- `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets` 0 warnings.
+- `cargo test --workspace`: 53 gateway unit tests, 31 gateway integration tests,
+  hub process and wiring tests pass.
+- Real `agentlink-hub.exe` with a temporary profile: owner key created and
+  verified by ACL, `GET /v1/local-ai/status` 200 with a pre-seeded
+  `assignments.json` (routing returned), `/v1/health` 200, no token 401.
+- `packaging/stage-payload.ps1` staged `agentlink-hub.exe` plus `payload.json`;
+  the same script in a tree without `target/release/agentlink-hub.exe` fails
+  with `release payload is missing: agentlink-hub.exe`.
+
+## Stage 4 — paired-token hub wiring (2026-12-09)
+
+The hub now opens the pairing tables in its existing `hub.db`, merges the
+pairing routes onto the loopback v1 listener, and checks paired-device tokens
+through the remote API's scoped authenticator. Owner-key auth remains available
+for local administration. Each paired token currently receives the five
+existing remote scopes because the pairing record does not persist per-device
+scopes. Authentication reads expiry and revocation from SQLite for each
+request, so revocation takes effect on the next request.
+
+`DELETE /v1/devices/{id}` remains self-revocation. The tray's `pair.start`,
+`pair.cancel`, `pair.undo`, device rename, and administrative revoke IPC handlers
+are still placeholders, so a complete desktop-to-phone pairing flow has not
+been verified. The listener supplies the direct TCP peer to pairing rate
+limits; tunneled requests still appear as loopback until a trusted client
+address is passed through the remote ingress.
+
+Verification in this stage covers paired-token authentication, scope mapping,
+immediate rejection after revocation, oversized-token rejection, listener route
+mounting, and the existing owner-key behavior. A listener-level test redeems a
+phone code, calls the scoped Local AI API, lists the paired device, revokes its
+own token, and confirms the next scoped request is rejected. The tray pairing
+flow and external device connection remain unverified.
+
+- `cargo fmt --all -- --check` — pass.
+- `cargo check -p agentlink-hub` — pass.
+- `RUST_LOG=info cargo test -p agentlink-gateway -p agentlink-pairing -p agentlink-hub` — 137 passed, 0 failed, 1 ignored (live host).
+- `cargo clippy -p agentlink-gateway -p agentlink-pairing -p agentlink-hub --all-targets -- -D warnings` — pass.
+
+### Deployment is intentionally disabled
+
+Nothing here is deployable until all of the following exist, so the branch must
+not be pushed to a release branch:
+
+1. Tray pairing-code issuance, cancellation, Undo, and admin device revocation
+   are not wired to the local IPC handlers yet; only phone self-revocation is
+   available on the HTTP API.
+2. A tunnel with verified external TLS, and a device/cellular round-trip.
+3. Production code signing for the installer.
 
 ## Not verified / open
 
@@ -218,3 +287,30 @@ Matched to `agent-portal` `lib/local-ai/{client,parsers}.ts`:
 - Formatting the workspace also normalized a few pre-existing lines in
   `agentlink-deps`, `agentlink-reach` and `agentlink-security` tests so that the
   required `cargo fmt --all -- --check` passes on this rustfmt version.
+
+## Re-verification (this session, 2026-12-07)
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | pass |
+| `cargo clippy --workspace --all-targets` | pass, 0 warnings |
+| `cargo test --workspace` | pass — all suites (17+9+16+1+10+9+54+14+31+3+3+9+10+7+9+9+26+4+12+70+1+3+9 …), no failures; `remote_gateway.rs` 26 passed, 1 ignored |
+| Hardware probe (`nvidia-smi`) | 2× RTX 3090 (24 GB each, idle), 1× RTX 4070 (12 GB, ~2.6 GB in use), Ryzen 7 7800X3D (8c/16t), 63.1 GB RAM |
+| Live providers | LM Studio `:1234` up (`qwen3.8-27b` loaded @ 8192 ctx); Ollama `:11434` up (`qwen3.8:27b`, `qwen4:35b-a3b-q4_K_M`); OpenCodex `:10100` up (multi-provider); llama.cpp `:8080` down; Unsloth `:8888` down |
+
+### OpenCode model context (priority 2)
+
+Root cause confirmed: LM Studio serves `qwen3.8-27b` at `loaded_context_length=8192`
+(`max_context_length=262144`), while OpenCode's build prompt is ~10k tokens, so
+`opencode run` fails with `exceeds the available context size (8192 tokens)`.
+
+Fix (code): `tools/opencode-mcp-server/index.mjs` and `tools/github-task-queue/index.mjs`
+now honor `OPENCODE_DEFAULT_MODEL` (default `lmstudio/qwen3.8-27b`) and pass `--model`.
+Fix (runtime): reload the model at >= 16k context — `lms load qwen3.8-27b --context-length 32768 --gpu max -y`
+(estimate 22.15 GiB, fits an idle 3090). `lms` at `%USERPROFILE%\.lmstudio\bin\lms.exe`.
+
+### Blockers (unchanged)
+
+- Secure MCP Tunnel: user must create the OpenAI tunnel and provide `tunnel_id` +
+  runtime key before `tunnel-client init/doctor/run` and ChatGPT verification.
+- No live cellular/external-network round trip; Android debug APK not installed on device.

@@ -1,6 +1,6 @@
 //! One ACP runtime: handshake, phone relay, replay, permissions, and reaping.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -94,6 +94,43 @@ impl RuntimeEntry {
     }
 }
 
+#[cfg(test)]
+impl RuntimeEntry {
+    /// Test-only entry with an already-exited snapshot and an opened spill
+    /// path, for exercising the exit watcher's lag reconciliation.
+    pub(crate) fn exited_for_test(id: &str, replay_dir: &std::path::Path) -> Self {
+        let (cmd_tx, _cmd_rx) = mpsc::channel(128);
+        let (frame_tx, _frame_rx) = broadcast::channel(1024);
+        let buffer = Arc::new(Mutex::new(ReplayBuffer::open(
+            replay_dir.join(format!("{id}.replay.jsonl")),
+            2,
+            1000,
+            1000,
+        )));
+        let (_snap_tx, snap_rx) = watch::channel(RuntimeSnapshot {
+            info: RuntimeInfo {
+                id: id.to_string(),
+                agent_id: "fake".into(),
+                cwd: ".".into(),
+                mode: "acp".into(),
+                state: RuntimeState::Exited,
+                owner_device: "dev".into(),
+                last_seq: 0,
+                load_session: false,
+                pending_permissions: Vec::new(),
+            },
+            idle_since: None,
+        });
+        Self {
+            cmds: cmd_tx,
+            frames: frame_tx,
+            buffer,
+            snapshot: snap_rx,
+            attach_gen: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CreateBody {
@@ -114,7 +151,14 @@ pub(crate) struct OpenParams {
     pub stderr_log: Option<PathBuf>,
     pub max_frames: usize,
     pub max_bytes: usize,
+    /// Total spill-file bytes a runtime may hold on disk before the oldest
+    /// spilled records are dropped (F5).
+    pub max_spill_bytes: usize,
     pub initialize_timeout: Duration,
+    /// Test seam: delay before the session task publishes its first state.
+    /// Zero in production; tests use it to outlast `ready_timeout` and prove
+    /// that a create request fails instead of returning an unready runtime (F3).
+    pub session_start_delay: Duration,
     pub hub_version: String,
     pub audience: PermissionAudience,
     pub log_methods: bool,
@@ -153,6 +197,8 @@ pub(crate) async fn open_runtime(
         replay_path: params.replay_path,
         max_frames: params.max_frames,
         max_bytes: params.max_bytes,
+        max_spill_bytes: params.max_spill_bytes,
+        session_start_delay: params.session_start_delay,
         audience: params.audience,
         log_methods: params.log_methods,
         audit,
@@ -271,6 +317,8 @@ struct Launch {
     replay_path: PathBuf,
     max_frames: usize,
     max_bytes: usize,
+    max_spill_bytes: usize,
+    session_start_delay: Duration,
     audience: PermissionAudience,
     log_methods: bool,
     audit: AuditLog,
@@ -284,6 +332,7 @@ fn launch(launch: Launch) -> StartedRuntime {
         launch.replay_path,
         launch.max_frames,
         launch.max_bytes,
+        launch.max_spill_bytes,
     )));
     let (snap_tx, snap_rx) = watch::channel(RuntimeSnapshot {
         info: RuntimeInfo {
@@ -322,8 +371,7 @@ fn launch(launch: Launch) -> StartedRuntime {
             snap_tx,
             events: launch.events,
             audit: launch.audit,
-            attached_gen: 0,
-            attached: false,
+            clients: HashSet::new(),
             activity: Activity::Idle,
             state: RuntimeState::Idle,
             emitted: None,
@@ -338,6 +386,9 @@ fn launch(launch: Launch) -> StartedRuntime {
             log_methods: launch.log_methods,
             exited: false,
         };
+        if !launch.session_start_delay.is_zero() {
+            tokio::time::sleep(launch.session_start_delay).await;
+        }
         session.publish().await;
         let _ = ready_tx.send(());
         session.run().await;
@@ -374,8 +425,10 @@ struct Session {
     snap_tx: watch::Sender<RuntimeSnapshot>,
     events: broadcast::Sender<GatewayEvent>,
     audit: AuditLog,
-    attached_gen: u64,
-    attached: bool,
+    /// Live sockets, keyed by attach generation. This is the single source of
+    /// truth for attachment: a generation is removed when its socket ends, and
+    /// the runtime is attached exactly while the set is non-empty.
+    clients: HashSet<u64>,
     activity: Activity,
     state: RuntimeState,
     emitted: Option<RuntimeState>,
@@ -425,15 +478,13 @@ impl Session {
     async fn on_cmd(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Attach(gen) => {
-                self.attached_gen = gen;
-                self.attached = true;
+                self.clients.insert(gen);
                 self.publish().await;
             }
             Cmd::Detach(gen) => {
-                if self.attached_gen == gen {
-                    self.attached = false;
-                    self.publish().await;
-                }
+                // Removing only this generation leaves every other live socket attached.
+                self.clients.remove(&gen);
+                self.publish().await;
             }
             Cmd::Client(msg) => self.on_client(msg).await,
             Cmd::Ack(seq) => {
@@ -772,6 +823,7 @@ impl Session {
         }
         self.exited = true;
         self.activity = Activity::Idle;
+        self.clients.clear();
         self.pending.clear();
         self.prompt_id = None;
         let code = if let Some(agent) = self.agent.take() {
@@ -787,7 +839,7 @@ impl Session {
         if self.exited {
             return RuntimeState::Exited;
         }
-        if !self.attached {
+        if self.clients.is_empty() {
             return match self.activity {
                 Activity::Idle => RuntimeState::Idle,
                 Activity::InTurn | Activity::AwaitingPermission => RuntimeState::Detached,

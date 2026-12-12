@@ -52,4 +52,6 @@ Copy-Item (Join-Path $root "packaging\signing\CODE_SIGNING_POLICY.md") $payload
 Copy-Item (Join-Path $root "packaging\signing\SIGNPATH.md") $payload
 Copy-Item (Join-Path $root "crates\agentlink-security\THREAT_CHECKLIST.md") $payload
 
+Copy-Item (Join-Path $root "packaging\supply-chain\CDLA-Permissive-2.0.txt") $payload
+
 Write-Host ("staged {0} with executables: {1}" -f $payload, ($staged -join ", "))

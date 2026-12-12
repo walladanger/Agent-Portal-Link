@@ -1,0 +1,11 @@
+{
+  "repo": "walladanger/agent-link-companion",
+  "authorIds": [0],
+  "workerAccount": "REPLACE_WITH_WORKER_GITHUB_LOGIN",
+  "handshakeLabel": "agent-handshake",
+  "cancelLabel": "agent-cancelled",
+  "doneLabel": "agent-handshake-done",
+  "pollIntervalMs": 30000,
+  "store": "%USERPROFILE%/.agentlink/handshake.json",
+  "auditLog": "%USERPROFILE%/.agentlink/handshake-audit.jsonl"
+}

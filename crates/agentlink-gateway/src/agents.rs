@@ -42,8 +42,10 @@ pub fn resolve_workspace(roots: &[PathBuf], requested: &str) -> Result<PathBuf, 
     if requested.contains('\0') || requested.contains('\n') || requested.contains('\r') {
         return Err(GatewayError::BadRequest("invalid workspace".into()));
     }
-    // Reject parent traversal regardless of separator so Windows-style
-    // "\..\" and Unix ".." are both denied before canonicalize.
+    // Reject parent traversal regardless of separator, so a Windows-style
+    // `\..\` (backslash) and a Unix-style `..` are both denied before any
+    // canonicalisation. `Path::components` below only recognises the native
+    // separator, so this closes the cross-separator gap on non-Windows builds.
     if requested.split(['/', '\\']).any(|part| part == "..") {
         return Err(GatewayError::Forbidden(
             "workspace path traversal is not allowed".into(),
@@ -91,7 +93,7 @@ pub struct OpenCodeTaskRequest {
     #[serde(default, alias = "modelId")]
     pub model: Option<String>,
     /// Required with `model` when the caller pins the session model.
-    #[serde(default)]
+    #[serde(default, alias = "providerId")]
     pub provider: Option<String>,
 }
 
@@ -158,7 +160,12 @@ impl HttpOpenCode {
         }
         let workspace = resolve_workspace(&self.roots, &request.workspace)?;
         if let Some(model) = &request.model {
-            if model.len() > 200 || model.contains('\n') {
+            if model.trim().is_empty()
+                || model.len() > 200
+                || model.contains('\n')
+                || model.contains('\r')
+                || model.contains('\0')
+            {
                 return Err(GatewayError::BadRequest("invalid model".into()));
             }
         }
@@ -577,9 +584,9 @@ mod tests {
         let root = temp_root("workspace");
         let inside = root.join("apps");
         assert!(resolve_workspace(std::slice::from_ref(&root), &inside.to_string_lossy()).is_ok());
-        let traversal = root.join("..").join("..");
+        let escape = root.join("..").join("..");
         assert!(matches!(
-            resolve_workspace(std::slice::from_ref(&root), &traversal.to_string_lossy()),
+            resolve_workspace(std::slice::from_ref(&root), &escape.to_string_lossy()),
             Err(GatewayError::Forbidden(_))
         ));
         assert!(matches!(
@@ -588,6 +595,12 @@ mod tests {
         ));
         assert!(matches!(
             resolve_workspace(std::slice::from_ref(&root), "relative/../escape"),
+            Err(GatewayError::Forbidden(_))
+        ));
+        // Cross-separator traversal: a backslash `..` must be rejected even on
+        // platforms where backslash is not the native separator.
+        assert!(matches!(
+            resolve_workspace(std::slice::from_ref(&root), r"C:\foo\..\..\bar"),
             Err(GatewayError::Forbidden(_))
         ));
         assert!(matches!(
@@ -840,5 +853,52 @@ mod tests {
             api.task("../secret").await,
             Err(GatewayError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn opencode_request_accepts_provider_id_alias_and_rejects_blank_or_control_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let stub = Arc::new(Stub::new());
+        let api = HttpOpenCode::new(stub, "http://127.0.0.1:4096", vec![root.clone()], 4096);
+
+        let parsed: OpenCodeTaskRequest = serde_json::from_value(json!({
+            "workingDirectory": root,
+            "prompt": "check status",
+            "modelId": "qwen3:8b",
+            "providerId": "lmstudio"
+        }))
+        .unwrap();
+        let prepared = api.prepare(parsed).unwrap();
+        assert_eq!(prepared.model.as_deref(), Some("qwen3:8b"));
+        assert_eq!(prepared.provider.as_deref(), Some("lmstudio"));
+
+        for bad_model in ["", "   ", "qwen\rbad", "qwen\nbad", "qwen\0bad"] {
+            let err = api.prepare(OpenCodeTaskRequest {
+                workspace: root.to_string_lossy().into_owned(),
+                prompt: "check".into(),
+                title: None,
+                model: Some(bad_model.into()),
+                provider: Some("lmstudio".into()),
+            });
+            assert!(
+                matches!(err, Err(GatewayError::BadRequest(_))),
+                "expected 400 for model {bad_model:?}, got {err:?}"
+            );
+        }
+
+        for bad_provider in ["", "   ", "lm\rstudio", "lm\0studio"] {
+            let err = api.prepare(OpenCodeTaskRequest {
+                workspace: root.to_string_lossy().into_owned(),
+                prompt: "check".into(),
+                title: None,
+                model: Some("qwen3:8b".into()),
+                provider: Some(bad_provider.into()),
+            });
+            assert!(
+                matches!(err, Err(GatewayError::BadRequest(_))),
+                "expected 400 for provider {bad_provider:?}, got {err:?}"
+            );
+        }
     }
 }

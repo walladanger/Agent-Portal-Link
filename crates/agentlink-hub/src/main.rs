@@ -124,6 +124,17 @@ async fn run(args: Args) -> Result<(), Error> {
         }
     });
 
+    // The hub is announced first: the remote API does ACL and pairing work on
+    // startup and must never delay the "started" line a supervisor watches.
+    tracing::info!(
+        version = VERSION,
+        config = %paths.config_file.display(),
+        logs = %log_dir.display(),
+        endpoint = paths.endpoint.display_name(),
+        listen = %addr,
+        "agentlink-hub started"
+    );
+
     // Authenticated remote v1 API on loopback. A failure here is logged and
     // does not stop the hub: health, the admin pipe and the tray stay up.
     let remote_config =
@@ -143,20 +154,12 @@ async fn run(args: Args) -> Result<(), Error> {
             None
         }
     };
-
-    tracing::info!(
-        version = VERSION,
-        config = %paths.config_file.display(),
-        logs = %log_dir.display(),
-        endpoint = paths.endpoint.display_name(),
-        listen = %addr,
-        "agentlink-hub started"
-    );
     // agentlink-gateway serves the authenticated /v1 API on loopback above.
     // The remote ingress for tunnels is that same loopback listener.
     // WIRING(agentlink-agents): scan manifests under paths.agents_dir.
     // WIRING(agentlink-supervisor): job-object supervisor.
-    // WIRING(agentlink-pairing): device tokens in the state database.
+    // agentlink-pairing stores device tokens in the state database and serves
+    // pairing, device-list, self-revocation, and event routes on the v1 API.
     // WIRING(agentlink-reach): Tailscale Funnel by default, Cloudflare when found.
     // WIRING(agentlink-health): the health-check table.
     // WIRING(agentlink-windows): firewall, startup task, yellow consoles, backups.

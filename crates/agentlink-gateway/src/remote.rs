@@ -463,6 +463,41 @@ impl IdempotencyStore {
     }
 }
 
+/// RAII guard that releases a pending idempotency reservation on drop unless
+/// [`Self::complete`] records the finished response, so early `?` returns
+/// (including pre-probe timeouts) cannot leave a key stuck `pending`.
+struct IdempotencyGuard<'a> {
+    store: &'a IdempotencyStore,
+    key: String,
+    fingerprint: u64,
+    completed: bool,
+}
+
+impl<'a> IdempotencyGuard<'a> {
+    fn new(store: &'a IdempotencyStore, key: String, fingerprint: u64) -> Self {
+        Self {
+            store,
+            key,
+            fingerprint,
+            completed: false,
+        }
+    }
+
+    fn complete(mut self, status: u16, body: Value) {
+        self.store
+            .complete(&self.key, self.fingerprint, status, body);
+        self.completed = true;
+    }
+}
+
+impl Drop for IdempotencyGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.store.release(&self.key);
+        }
+    }
+}
+
 /// FNV-1a over the route and raw body. This only needs to distinguish request
 /// payloads for one client key, not to be a cryptographic digest.
 pub fn fingerprint(route: &str, body: &[u8]) -> u64 {
@@ -687,7 +722,7 @@ async fn provider_model_operation(
     let model = text_field_any(&parsed, &["model", "modelId"])?.to_string();
     let confirmed = bool_field_any(&parsed, &["confirm", "confirmed"]);
 
-    match state.idempotency.reserve(&key, print) {
+    let reservation = match state.idempotency.reserve(&key, print) {
         Reservation::Replay { status, body } => return Ok((status_code(status), Json(body))),
         Reservation::Conflict(message) => {
             return Err(ApiError::new(
@@ -696,8 +731,8 @@ async fn provider_model_operation(
                 message,
             ))
         }
-        Reservation::Reserved => {}
-    }
+        Reservation::Reserved => IdempotencyGuard::new(&state.idempotency, key, print),
+    };
 
     let capabilities = adapter.capabilities();
     let supported = match operation.as_str() {
@@ -707,7 +742,6 @@ async fn provider_model_operation(
         _ => false,
     };
     if !supported {
-        state.idempotency.release(&key);
         return Err(ApiError::new(
             StatusCode::NOT_IMPLEMENTED,
             "unsupported_operation",
@@ -718,7 +752,6 @@ async fn provider_model_operation(
         ));
     }
     if !confirmed {
-        state.idempotency.release(&key);
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "confirmation_required",
@@ -747,7 +780,6 @@ async fn provider_model_operation(
             .bounded(async { Ok(state.telemetry.plan_vram(required_mib, target).await) })
             .await?;
         if !plan.fits {
-            state.idempotency.release(&key);
             state.audit.record(json!({
                 "event": "vram_oversubscription",
                 "deviceId": principal.device_id,
@@ -762,16 +794,9 @@ async fn provider_model_operation(
             )
             .with_extra(json!(plan)));
         }
-        let result = match state
+        let result = state
             .bounded(async { adapter.load(&model, target).await })
-            .await
-        {
-            Ok(value) => value,
-            Err(error) => {
-                state.idempotency.release(&key);
-                return Err(error);
-            }
-        };
+            .await?;
         let action = format!("load:{}:{model}", adapter.kind().id());
         let mut body = portal::receipt(
             &action,
@@ -787,27 +812,18 @@ async fn provider_model_operation(
             object.insert("vram".into(), json!(plan));
             object.insert("result".into(), result);
         }
-        state.idempotency.complete(&key, print, 202, body.clone());
+        reservation.complete(202, body.clone());
         return Ok((StatusCode::ACCEPTED, Json(body)));
     }
 
     let result = match operation.as_str() {
-        "unload" => match state.bounded(async { adapter.unload(&model).await }).await {
-            Ok(value) => value,
-            Err(error) => {
-                state.idempotency.release(&key);
-                return Err(error);
-            }
-        },
-        "pull" => match state.bounded(async { adapter.pull(&model).await }).await {
-            Ok(value) => value,
-            Err(error) => {
-                state.idempotency.release(&key);
-                return Err(error);
-            }
-        },
+        "unload" => {
+            state
+                .bounded(async { adapter.unload(&model).await })
+                .await?
+        }
+        "pull" => state.bounded(async { adapter.pull(&model).await }).await?,
         other => {
-            state.idempotency.release(&key);
             return Err(ApiError::not_found(format!("unknown operation {other}")));
         }
     };
@@ -828,7 +844,7 @@ async fn provider_model_operation(
         object.insert("modelId".into(), json!(model));
         object.insert("result".into(), result);
     }
-    state.idempotency.complete(&key, print, 202, body.clone());
+    reservation.complete(202, body.clone());
     Ok((StatusCode::ACCEPTED, Json(body)))
 }
 
@@ -886,7 +902,7 @@ async fn cancel_operation(
     );
     let key = reservation_key(&principal, &route, &header_key);
     let print = fingerprint(&route, &body);
-    match state.idempotency.reserve(&key, print) {
+    let reservation = match state.idempotency.reserve(&key, print) {
         Reservation::Replay { status: _, body } => return Ok(Json(body)),
         Reservation::Conflict(message) => {
             return Err(ApiError::new(
@@ -895,39 +911,30 @@ async fn cancel_operation(
                 message,
             ))
         }
-        Reservation::Reserved => {}
-    }
+        Reservation::Reserved => IdempotencyGuard::new(&state.idempotency, key, print),
+    };
     if action == "pause" {
-        state.idempotency.release(&key);
         return Err(ApiError::new(
             StatusCode::NOT_IMPLEMENTED,
             "unsupported_operation",
             format!("{provider_id} cannot pause a download; only cancel is supported"),
         ));
     }
-    match state
+    let result = state
         .bounded(async { adapter.cancel(&operation_id).await })
-        .await
-    {
-        Ok(result) => {
-            let mut value = portal::receipt(
-                &format!("cancel:{operation_id}"),
-                "cancelled",
-                Some(operation_id.clone()),
-                format!("operation {operation_id} cancelled on {provider_id}"),
-            );
-            if let Some(object) = value.as_object_mut() {
-                object.insert("provider".into(), json!(provider_id));
-                object.insert("result".into(), result);
-            }
-            state.idempotency.complete(&key, print, 200, value.clone());
-            Ok(Json(value))
-        }
-        Err(error) => {
-            state.idempotency.release(&key);
-            Err(error)
-        }
+        .await?;
+    let mut value = portal::receipt(
+        &format!("cancel:{operation_id}"),
+        "cancelled",
+        Some(operation_id.clone()),
+        format!("operation {operation_id} cancelled on {provider_id}"),
+    );
+    if let Some(object) = value.as_object_mut() {
+        object.insert("provider".into(), json!(provider_id));
+        object.insert("result".into(), result);
     }
+    reservation.complete(200, value.clone());
+    Ok(Json(value))
 }
 
 async fn assign_agent_model(
@@ -958,7 +965,7 @@ async fn assign_agent_model(
     );
     let key = reservation_key(&principal, &route, &header_key);
     let print = fingerprint(&route, &body);
-    match state.idempotency.reserve(&key, print) {
+    let reservation = match state.idempotency.reserve(&key, print) {
         Reservation::Replay { status: _, body } => return Ok((StatusCode::OK, Json(body))),
         Reservation::Conflict(message) => {
             return Err(ApiError::new(
@@ -967,8 +974,8 @@ async fn assign_agent_model(
                 message,
             ))
         }
-        Reservation::Reserved => {}
-    }
+        Reservation::Reserved => IdempotencyGuard::new(&state.idempotency, key, print),
+    };
 
     let gpu = placement_gpu(&parsed);
     let snapshot = state
@@ -976,7 +983,6 @@ async fn assign_agent_model(
         .await?;
     let record = snapshot.models.iter().find(|record| record.id == model);
     if record.is_none() {
-        state.idempotency.release(&key);
         return Err(ApiError::not_found(format!(
             "model {model} is not advertised by {provider_id}"
         )));
@@ -989,7 +995,6 @@ async fn assign_agent_model(
         .bounded(async { Ok(state.telemetry.plan_vram(required_mib, gpu).await) })
         .await?;
     if !plan.fits {
-        state.idempotency.release(&key);
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "vram_oversubscription",
@@ -998,7 +1003,6 @@ async fn assign_agent_model(
         .with_extra(json!(plan)));
     }
     if !snapshot.capabilities.load {
-        state.idempotency.release(&key);
         return Err(ApiError::new(
             StatusCode::NOT_IMPLEMENTED,
             "unsupported_operation",
@@ -1006,23 +1010,15 @@ async fn assign_agent_model(
         ));
     }
     if !confirmed {
-        state.idempotency.release(&key);
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "confirmation_required",
             "set confirmed:true to move an agent onto a different model",
         ));
     }
-    let result = match state
+    let result = state
         .bounded(async { adapter.load(&model, gpu).await })
-        .await
-    {
-        Ok(value) => value,
-        Err(error) => {
-            state.idempotency.release(&key);
-            return Err(error);
-        }
-    };
+        .await?;
     // Only report the routing as applied once it is actually stored.
     let assignment = AgentAssignment::new(
         agent_id.clone(),
@@ -1031,7 +1027,6 @@ async fn assign_agent_model(
         plan.target_gpu,
     );
     if let Err(error) = state.assignments.put(assignment.clone()) {
-        state.idempotency.release(&key);
         state.audit.record(json!({
             "event": "assignment_persist_failed",
             "deviceId": principal.device_id,
@@ -1057,7 +1052,7 @@ async fn assign_agent_model(
         object.insert("assignment".into(), json!(assignment));
         object.insert("applied".into(), json!(true));
     }
-    state.idempotency.complete(&key, print, 200, value.clone());
+    reservation.complete(200, value.clone());
     Ok((StatusCode::OK, Json(value)))
 }
 
@@ -1087,10 +1082,17 @@ async fn opencode_task(
                 "request body exceeds the configured limit",
             )
         })?;
+    let parsed: OpenCodeTaskRequest = serde_json::from_slice(&body).map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            "workspace and prompt are required",
+        )
+    })?;
     let route = "/v1/agents/opencode/tasks";
     let key = reservation_key(&principal, route, &header_key);
     let print = fingerprint(route, &body);
-    match state.idempotency.reserve(&key, print) {
+    let reservation = match state.idempotency.reserve(&key, print) {
         Reservation::Replay { status, body } => return Ok((status_code(status), Json(body))),
         Reservation::Conflict(message) => {
             return Err(ApiError::new(
@@ -1099,28 +1101,14 @@ async fn opencode_task(
                 message,
             ))
         }
-        Reservation::Reserved => {}
-    }
-    let parsed: OpenCodeTaskRequest = serde_json::from_slice(&body).map_err(|_| {
-        ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_body",
-            "workspace and prompt are required",
-        )
-    })?;
-    let result = match state
+        Reservation::Reserved => IdempotencyGuard::new(&state.idempotency, key, print),
+    };
+    let result = state
         .bounded(async {
             let prepared = state.opencode.prepare_for_request(parsed)?;
             state.opencode.submit(prepared).await
         })
-        .await
-    {
-        Ok(result) => result,
-        Err(error) => {
-            state.idempotency.release(&key);
-            return Err(error);
-        }
-    };
+        .await?;
     let mut value = portal::receipt(
         "opencode:task:submit",
         "accepted",
@@ -1138,7 +1126,7 @@ async fn opencode_task(
         object.insert("provider".into(), json!("opencode"));
         object.insert("payload".into(), result);
     }
-    state.idempotency.complete(&key, print, 202, value.clone());
+    reservation.complete(202, value.clone());
     Ok((StatusCode::ACCEPTED, Json(value)))
 }
 
@@ -1153,7 +1141,7 @@ async fn opencode_cancel(
     let route = format!("/v1/agents/opencode/tasks/{task_id}/cancel");
     let key = reservation_key(&principal, &route, &header_key);
     let print = fingerprint(&route, b"");
-    match state.idempotency.reserve(&key, print) {
+    let reservation = match state.idempotency.reserve(&key, print) {
         Reservation::Replay { status: _, body } => return Ok(Json(body)),
         Reservation::Conflict(message) => {
             return Err(ApiError::new(
@@ -1162,27 +1150,20 @@ async fn opencode_cancel(
                 message,
             ))
         }
-        Reservation::Reserved => {}
+        Reservation::Reserved => IdempotencyGuard::new(&state.idempotency, key, print),
+    };
+    let result = state.bounded(state.opencode.cancel(&task_id)).await?;
+    let mut value = portal::receipt(
+        &format!("opencode:task:cancel:{task_id}"),
+        "cancelled",
+        Some(task_id.clone()),
+        format!("OpenCode task {task_id} cancelled"),
+    );
+    if let Some(object) = value.as_object_mut() {
+        object.insert("payload".into(), result);
     }
-    match state.bounded(state.opencode.cancel(&task_id)).await {
-        Ok(result) => {
-            let mut value = portal::receipt(
-                &format!("opencode:task:cancel:{task_id}"),
-                "cancelled",
-                Some(task_id.clone()),
-                format!("OpenCode task {task_id} cancelled"),
-            );
-            if let Some(object) = value.as_object_mut() {
-                object.insert("payload".into(), result);
-            }
-            state.idempotency.complete(&key, print, 200, value.clone());
-            Ok(Json(value))
-        }
-        Err(error) => {
-            state.idempotency.release(&key);
-            Err(error)
-        }
-    }
+    reservation.complete(200, value.clone());
+    Ok(Json(value))
 }
 
 async fn openbot_status(
@@ -1215,10 +1196,17 @@ async fn openbot_task(
                 "request body exceeds the configured limit",
             )
         })?;
+    let mut parsed: OpenBotTaskRequest = serde_json::from_slice(&body).map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            "text (or prompt) is required",
+        )
+    })?;
     let route = "/v1/agents/openbot/tasks";
     let key = reservation_key(&principal, route, &header_key);
     let print = fingerprint(route, &body);
-    match state.idempotency.reserve(&key, print) {
+    let reservation = match state.idempotency.reserve(&key, print) {
         Reservation::Replay { status, body } => return Ok((status_code(status), Json(body))),
         Reservation::Conflict(message) => {
             return Err(ApiError::new(
@@ -1227,36 +1215,20 @@ async fn openbot_task(
                 message,
             ))
         }
-        Reservation::Reserved => {}
-    }
-    let mut parsed: OpenBotTaskRequest = serde_json::from_slice(&body).map_err(|_| {
-        ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_body",
-            "text (or prompt) is required",
-        )
-    })?;
+        Reservation::Reserved => IdempotencyGuard::new(&state.idempotency, key, print),
+    };
     if parsed.agent_id.trim().is_empty() {
         if let Some(default_agent) = &state.openbot_default_agent {
             parsed.agent_id = default_agent.clone();
         }
     }
-    let prepared = match state.openbot.prepare_for_request(parsed) {
-        Ok(task) => task,
-        Err(error) => {
-            state.idempotency.release(&key);
-            return Err(ApiError::from(error));
-        }
-    };
+    let prepared = state
+        .openbot
+        .prepare_for_request(parsed)
+        .map_err(ApiError::from)?;
     let task_id = prepared.request_id.clone();
     let agent_id = prepared.agent_id.clone();
-    let result = match state.bounded(state.openbot.submit(prepared)).await {
-        Ok(result) => result,
-        Err(error) => {
-            state.idempotency.release(&key);
-            return Err(error);
-        }
-    };
+    let result = state.bounded(state.openbot.submit(prepared)).await?;
     let mut value = portal::receipt(
         "openbot:task:submit",
         "accepted",
@@ -1271,7 +1243,7 @@ async fn openbot_task(
         object.insert("agentId".into(), json!(agent_id));
         object.insert("payload".into(), result);
     }
-    state.idempotency.complete(&key, print, 202, value.clone());
+    reservation.complete(202, value.clone());
     Ok((StatusCode::ACCEPTED, Json(value)))
 }
 
@@ -1509,35 +1481,35 @@ pub fn router(state: RemoteState) -> Router {
         .route("/v1/local-ai/telemetry", get(local_ai_telemetry))
         .route("/v1/local-ai/models/unsloth", get(unsloth_models))
         .route(
-            "/v1/local-ai/providers/:provider/models/load",
+            "/v1/local-ai/providers/{provider}/models/load",
             post(provider_load),
         )
         .route(
-            "/v1/local-ai/providers/:provider/models/unload",
+            "/v1/local-ai/providers/{provider}/models/unload",
             post(provider_unload),
         )
         .route(
-            "/v1/local-ai/providers/:provider/models/pull",
+            "/v1/local-ai/providers/{provider}/models/pull",
             post(provider_pull),
         )
         .route(
-            "/v1/local-ai/operations/:op_id/cancel",
+            "/v1/local-ai/operations/{op_id}/cancel",
             post(cancel_operation),
         )
         .route(
-            "/v1/local-ai/agents/:agent_id/model",
+            "/v1/local-ai/agents/{agent_id}/model",
             post(assign_agent_model),
         )
         .route("/v1/agents/opencode/sessions", get(opencode_sessions))
         .route("/v1/agents/opencode/tasks", post(opencode_task))
         .route(
-            "/v1/agents/opencode/tasks/:task_id/cancel",
+            "/v1/agents/opencode/tasks/{task_id}/cancel",
             post(opencode_cancel),
         )
         .route("/v1/agents/openbot/status", get(openbot_status))
         .route("/v1/agents/openbot/tasks", post(openbot_task))
         .route(
-            "/v1/agents/openbot/tasks/:task_id",
+            "/v1/agents/openbot/tasks/{task_id}",
             get(openbot_task_status),
         )
         .route("/v1/mcp", post(mcp_endpoint))
@@ -1547,6 +1519,14 @@ pub fn router(state: RemoteState) -> Router {
     Router::new()
         .route("/v1/health", get(health))
         .merge(api.layer(middleware::from_fn_with_state(state, authorize)))
+}
+
+/// Add service-owned routes to the remote API, such as device pairing.
+///
+/// The extra routes are merged outside the gateway authorization middleware;
+/// each added route must enforce its own authentication and authorization.
+pub fn router_with_routes(state: RemoteState, routes: Router) -> Router {
+    router(state).merge(routes)
 }
 
 pub async fn serve_loopback(
@@ -1569,6 +1549,16 @@ pub async fn serve_loopback(
 pub async fn serve_loopback_listener(
     listener: TcpListener,
     state: RemoteState,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), GatewayError> {
+    serve_loopback_listener_with_routes(listener, state, Router::new(), shutdown).await
+}
+
+/// Serve the remote API and additional service routes on an already-bound listener.
+pub async fn serve_loopback_listener_with_routes(
+    listener: TcpListener,
+    state: RemoteState,
+    routes: Router,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), GatewayError> {
     if !listener
@@ -1580,12 +1570,15 @@ pub async fn serve_loopback_listener(
             "the v1 API must bind to a loopback address".into(),
         ));
     }
-    let app = router(state);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let _ = shutdown.wait_for(|stop| *stop).await;
-        })
-        .await
-        .map_err(|error| GatewayError::Internal(format!("http server: {error}")))?;
+    let app = router_with_routes(state, routes);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = shutdown.wait_for(|stop| *stop).await;
+    })
+    .await
+    .map_err(|error| GatewayError::Internal(format!("http server: {error}")))?;
     Ok(())
 }

@@ -22,8 +22,13 @@ use agentlink_core::Paths;
 use agentlink_gateway::{
     AuditLog, ChainAuthenticator, HttpAuth, HttpOpenBot, HttpOpenCode, Limits, LlamaCppAdapter,
     LmStudioAdapter, LoopbackHttp, OllamaAdapter, OpenBotPolicy, OwnerKeyAuthenticator,
-    ProviderRegistry, PythonProbe, RemoteState, SystemTelemetry, UnslothAdapter,
+    ProviderRegistry, PythonProbe, RemoteState, Scope, ScopedAuthenticator, ScopedPrincipal,
+    SystemTelemetry, UnslothAdapter,
 };
+use agentlink_pairing::{
+    AuthError, DevicePairing, FileAudit, FileLog, PairingBuilder, PairingService,
+};
+use async_trait::async_trait;
 use tokio::sync::watch;
 
 /// Resolved settings for one hub run. No secret value is stored in `Debug`.
@@ -43,6 +48,7 @@ pub struct RemoteApiConfig {
     pub openbot_agent: Option<String>,
     pub workspace_roots: Vec<PathBuf>,
     pub assignments_file: PathBuf,
+    pub pairing_database: PathBuf,
 }
 
 fn env_or(name: &str, fallback: &str) -> String {
@@ -142,6 +148,7 @@ pub fn from_env(paths: &Paths, remote_port: u16, allowed_roots: &[String]) -> Re
             .ok()
             .map(PathBuf::from)
             .unwrap_or_else(|| paths.state_dir.join("assignments.json")),
+        pairing_database: paths.state_db.clone(),
         ollama_url: env_or("AGENTLINK_OLLAMA_URL", "http://127.0.0.1:11434"),
         lmstudio_url: env_or("AGENTLINK_LMSTUDIO_URL", "http://127.0.0.1:1234"),
         unsloth_url: env_or("AGENTLINK_UNSLOTH_URL", "http://127.0.0.1:8888"),
@@ -185,9 +192,43 @@ pub async fn start(
             config.listen
         ));
     }
+    let pairing = PairingBuilder::sqlite(config.pairing_database.clone())
+        .audit(Arc::new(FileAudit::in_dir(log_dir)))
+        .log(Arc::new(FileLog::in_dir(log_dir)))
+        .build()
+        .map_err(|error| format!("pairing store: {error}"))?;
+    start_inner(config, pairing, log_dir, shutdown).await
+}
+
+#[cfg(test)]
+#[allow(dead_code)] // The startup integration test includes this module separately.
+pub async fn start_with_pairing(
+    config: RemoteApiConfig,
+    pairing: PairingService,
+    log_dir: &Path,
+    shutdown: watch::Receiver<bool>,
+) -> Result<Started, String> {
+    start_inner(config, pairing, log_dir, shutdown).await
+}
+
+async fn start_inner(
+    config: RemoteApiConfig,
+    pairing: PairingService,
+    log_dir: &Path,
+    shutdown: watch::Receiver<bool>,
+) -> Result<Started, String> {
+    if !config.listen.ip().is_loopback() {
+        return Err(format!(
+            "refusing non-loopback listener {}; the v1 API stays on 127.0.0.1",
+            config.listen
+        ));
+    }
     let owner = OwnerKeyAuthenticator::load_or_create(&config.key_file)
         .map_err(|error| format!("owner key: {error}"))?;
-    let auth = ChainAuthenticator::new(vec![Arc::new(owner)]);
+    let auth = ChainAuthenticator::new(vec![
+        Arc::new(owner),
+        Arc::new(PairingAuthenticator::new(pairing.clone())),
+    ]);
 
     let http: Arc<dyn agentlink_gateway::HttpTransport> = Arc::new(LoopbackHttp);
     let providers = ProviderRegistry::new(vec![
@@ -262,6 +303,7 @@ pub async fn start(
     }
 
     let key_file = config.key_file.clone();
+    let pairing_routes = agentlink_pairing::router(pairing);
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .map_err(|error| format!("failed to bind {}: {error}", config.listen))?;
@@ -269,7 +311,14 @@ pub async fn start(
         .local_addr()
         .map_err(|error| format!("listener address: {error}"))?;
     let task = tokio::spawn(async move {
-        if let Err(error) = agentlink_gateway::serve_v1_listener(listener, state, shutdown).await {
+        if let Err(error) = agentlink_gateway::serve_v1_listener_with_routes(
+            listener,
+            state,
+            pairing_routes,
+            shutdown,
+        )
+        .await
+        {
             tracing::error!(error = %error, listen = %listen, "v1 API stopped");
         }
     });
@@ -287,4 +336,109 @@ pub async fn start(
         key_file,
         task,
     })
+}
+
+/// Authenticates persisted paired-device tokens for the scoped remote API.
+struct PairingAuthenticator {
+    service: PairingService,
+}
+
+impl PairingAuthenticator {
+    fn new(service: PairingService) -> Self {
+        Self { service }
+    }
+}
+
+#[async_trait]
+impl ScopedAuthenticator for PairingAuthenticator {
+    async fn authenticate_scoped(
+        &self,
+        token: &str,
+    ) -> Result<ScopedPrincipal, agentlink_gateway::GatewayError> {
+        if token.is_empty() || token.len() > 512 {
+            return Err(agentlink_gateway::GatewayError::Unauthorized);
+        }
+        let service = self.service.clone();
+        let token = token.to_owned();
+        let device = tokio::task::spawn_blocking(move || service.authenticate(&token))
+            .await
+            .map_err(|_| {
+                agentlink_gateway::GatewayError::Internal(
+                    "paired-device authentication worker stopped".into(),
+                )
+            })?
+            .map_err(|error| match error {
+                AuthError::Store(_) => agentlink_gateway::GatewayError::Internal(
+                    "paired-device credential store unavailable".into(),
+                ),
+                AuthError::Missing
+                | AuthError::Invalid
+                | AuthError::Expired
+                | AuthError::Revoked => agentlink_gateway::GatewayError::Unauthorized,
+            })?;
+        Ok(ScopedPrincipal::new(
+            device.device_id.clone(),
+            device.device_id,
+            Scope::ALL,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentlink_pairing::protocol_shim::{DeviceInfo, RedeemRequest};
+    use agentlink_pairing::{FixedPairingCode, PairingBuilder};
+    use std::net::IpAddr;
+
+    #[tokio::test]
+    async fn paired_tokens_authenticate_and_revocation_takes_effect() {
+        let service = PairingBuilder::memory()
+            .entropy(Arc::new(FixedPairingCode {
+                code: "A".repeat(27),
+            }))
+            .build()
+            .unwrap();
+        let issued = service.issue_code().unwrap();
+        let redeemed = service
+            .redeem(
+                IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                RedeemRequest {
+                    hcode: issued.code,
+                    device: DeviceInfo {
+                        name: "Test phone".into(),
+                        install_id: None,
+                        device_id: None,
+                        platform: Some("android".into()),
+                        app_version: Some("test".into()),
+                    },
+                },
+            )
+            .unwrap();
+        let auth = PairingAuthenticator::new(service.clone());
+
+        let principal = auth.authenticate_scoped(&redeemed.token).await.unwrap();
+        assert_eq!(principal.device_id, redeemed.device_id);
+        assert_eq!(principal.token_id, redeemed.device_id);
+        assert_eq!(principal.scopes.len(), Scope::ALL.len());
+        for scope in Scope::ALL {
+            assert!(principal.has(scope), "{}", scope.as_str());
+        }
+
+        service.revoke(&redeemed.device_id, "test").unwrap();
+        assert!(matches!(
+            auth.authenticate_scoped(&redeemed.token).await,
+            Err(agentlink_gateway::GatewayError::Unauthorized)
+        ));
+    }
+
+    #[tokio::test]
+    async fn paired_auth_rejects_oversized_tokens_without_store_access() {
+        let service = PairingBuilder::memory().build().unwrap();
+        let auth = PairingAuthenticator::new(service);
+        assert!(matches!(
+            auth.authenticate_scoped(&"x".repeat(513)).await,
+            Err(agentlink_gateway::GatewayError::Unauthorized)
+        ));
+    }
 }

@@ -33,6 +33,8 @@ enum Behavior {
     Unavailable,
     /// The first load fails, later loads succeed (failure reconciliation).
     FailOnce,
+    /// The first snapshot times out, later snapshots return immediately.
+    SlowSnapshotOnce,
 }
 
 struct FakeProvider {
@@ -77,6 +79,11 @@ impl ProviderAdapter for FakeProvider {
     }
 
     async fn snapshot(&self) -> ProviderSnapshot {
+        if self.behavior == Behavior::SlowSnapshotOnce
+            && self.attempts.fetch_add(1, Ordering::SeqCst) == 0
+        {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         let available = self.behavior != Behavior::Unavailable;
         ProviderSnapshot {
             id: self.kind.id(),
@@ -117,7 +124,7 @@ impl ProviderAdapter for FakeProvider {
             Behavior::Unavailable => Err(agentlink_gateway::GatewayError::Unavailable(
                 "provider is offline".into(),
             )),
-            Behavior::Ok => Ok(json!({"loaded": model})),
+            Behavior::Ok | Behavior::SlowSnapshotOnce => Ok(json!({"loaded": model})),
         }
     }
 
@@ -739,14 +746,14 @@ async fn duplicate_opencode_task_ids_replay_without_new_submission() {
 #[tokio::test]
 async fn path_traversal_is_denied_before_any_upstream_call() {
     let harness = build(default_limits(), vec![], Behavior::Ok, true);
-    let escape = format!("{}\\..\\..", harness.workspace.path().to_string_lossy());
+    let escape = harness.workspace.path().join("..").join("..");
     let reply = call(
         &harness.app,
         "POST",
         "/v1/agents/opencode/tasks",
         Some(OPERATOR),
         Some("traverse-1"),
-        Some(json!({"workspace": escape, "prompt": "read secrets"})),
+        Some(json!({"workspace": escape.to_string_lossy().into_owned(), "prompt": "read secrets"})),
     )
     .await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
@@ -762,7 +769,7 @@ async fn path_traversal_is_denied_before_any_upstream_call() {
         "/v1/agents/opencode/tasks",
         Some(OPERATOR),
         Some("traverse-2"),
-        Some(json!({"workspace": "C:\\Windows", "prompt": "read secrets"})),
+        Some(json!({"workspace": harness.workspace.path().parent().unwrap().to_string_lossy().into_owned(), "prompt": "read secrets"})),
     )
     .await;
     assert_eq!(outside.status, StatusCode::FORBIDDEN);
@@ -1788,4 +1795,125 @@ async fn assignment_is_persisted_and_reported_in_status() {
     assert_eq!(assignments[0]["agentId"], "agent-1");
     assert_eq!(assignments[0]["modelId"], "llama3.1:8b");
     assert_eq!(assignments[0]["provider"], "ollama");
+}
+
+#[tokio::test]
+async fn invalid_task_json_does_not_leak_pending_idempotency_key() {
+    let harness = build(default_limits(), vec![], Behavior::Ok, true);
+
+    // OpenCode: invalid JSON (missing workspace/prompt) -> 400, then valid retry with same key -> 202.
+    let bad_oc = call(
+        &harness.app,
+        "POST",
+        "/v1/agents/opencode/tasks",
+        Some(OPERATOR),
+        Some("bad-json-oc-1"),
+        Some(json!({"notWorkspace": true})),
+    )
+    .await;
+    assert_eq!(bad_oc.status, StatusCode::BAD_REQUEST);
+    let good_oc = call(
+        &harness.app,
+        "POST",
+        "/v1/agents/opencode/tasks",
+        Some(OPERATOR),
+        Some("bad-json-oc-1"),
+        Some(json!({
+            "workspace": harness.workspace.path().to_string_lossy().into_owned(),
+            "prompt": "retry after bad json"
+        })),
+    )
+    .await;
+    assert_eq!(good_oc.status, StatusCode::ACCEPTED);
+
+    // OpenBot: invalid JSON (missing text/prompt) -> 400, then valid retry with same key -> 202.
+    let bad_ob = call(
+        &harness.app,
+        "POST",
+        "/v1/agents/openbot/tasks",
+        Some(OPERATOR),
+        Some("bad-json-ob-1"),
+        Some(json!({"agentId": "worker-1"})),
+    )
+    .await;
+    assert_eq!(bad_ob.status, StatusCode::BAD_REQUEST);
+    let good_ob = call(
+        &harness.app,
+        "POST",
+        "/v1/agents/openbot/tasks",
+        Some(OPERATOR),
+        Some("bad-json-ob-1"),
+        Some(json!({"agentId": "worker-1", "prompt": "retry after bad json"})),
+    )
+    .await;
+    assert_eq!(good_ob.status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn pre_probe_timeout_releases_idempotency_key_via_raii_guard() {
+    let mut limits = default_limits();
+    limits.upstream_timeout = Duration::from_millis(80);
+    let harness = build(
+        limits,
+        vec![model("llama3.1:8b", Some(4 * 1024 * 1024 * 1024))],
+        Behavior::SlowSnapshotOnce,
+        true,
+    );
+    // Omit requiredMib so provider_model_operation runs bounded(adapter.snapshot()) pre-probe.
+    let body = json!({"model": "llama3.1:8b", "confirmed": true});
+    let first = call(
+        &harness.app,
+        "POST",
+        "/v1/local-ai/providers/ollama/models/load",
+        Some(OPERATOR),
+        Some("preprobe-timeout-key-1"),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::GATEWAY_TIMEOUT);
+
+    // Key must have been released on drop, not left stuck pending (409).
+    let retry = call(
+        &harness.app,
+        "POST",
+        "/v1/local-ai/providers/ollama/models/load",
+        Some(OPERATOR),
+        Some("preprobe-timeout-key-1"),
+        Some(body),
+    )
+    .await;
+    assert_eq!(retry.status, StatusCode::ACCEPTED);
+
+    // Same check for assign_agent_model pre-probe timeout.
+    let mut limits2 = default_limits();
+    limits2.upstream_timeout = Duration::from_millis(80);
+    let harness2 = build(
+        limits2,
+        vec![model("llama3.1:8b", Some(4 * 1024 * 1024 * 1024))],
+        Behavior::SlowSnapshotOnce,
+        true,
+    );
+    let assign_body = json!({"provider": "ollama", "modelId": "llama3.1:8b", "confirmed": true});
+    let assign_first = call(
+        &harness2.app,
+        "POST",
+        "/v1/local-ai/agents/agent-1/model",
+        Some(OPERATOR),
+        Some("preprobe-assign-key-1"),
+        Some(assign_body.clone()),
+    )
+    .await;
+    assert_eq!(assign_first.status, StatusCode::GATEWAY_TIMEOUT);
+
+    let assign_retry = call(
+        &harness2.app,
+        "POST",
+        "/v1/local-ai/agents/agent-1/model",
+        Some(OPERATOR),
+        Some("preprobe-assign-key-1"),
+        Some(assign_body),
+    )
+    .await;
+    assert_eq!(assign_retry.status, StatusCode::OK);
+    assert_eq!(assign_retry.body["applied"], true);
 }

@@ -61,6 +61,21 @@ pub struct GatewayConfig {
     pub auth_timeout: Duration,
     pub max_replay_frames: usize,
     pub max_replay_bytes: usize,
+    /// Total spill-file bytes a runtime may hold on disk before the oldest
+    /// spilled records are dropped (F5).
+    pub max_replay_spill_bytes: usize,
+    /// How long `POST /v1/runtimes` waits for the session task to publish its
+    /// first state before failing with 502 instead of returning an unready
+    /// runtime (F3).
+    pub ready_timeout: Duration,
+    /// Maximum inbound phone text frames per connection per window (F4);
+    /// a connection over the limit is closed with code 4429.
+    pub ws_frame_limit: u32,
+    /// Window for [`GatewayConfig::ws_frame_limit`].
+    pub ws_frame_window: Duration,
+    /// Test seam forwarded to [`crate::runtime::OpenParams`]; zero in
+    /// production.
+    pub session_start_delay: Duration,
     pub hub_version: String,
     pub protocol: String,
     pub permission_audience: PermissionAudience,
@@ -84,6 +99,11 @@ impl GatewayConfig {
             auth_timeout: Duration::from_secs(5),
             max_replay_frames: 10_000,
             max_replay_bytes: 20 * 1024 * 1024,
+            max_replay_spill_bytes: 64 * 1024 * 1024,
+            ready_timeout: Duration::from_secs(2),
+            ws_frame_limit: 500,
+            ws_frame_window: Duration::from_secs(1),
+            session_start_delay: Duration::ZERO,
             hub_version: env!("CARGO_PKG_VERSION").to_string(),
             protocol: "1".to_string(),
             permission_audience: PermissionAudience::Both,
@@ -158,6 +178,11 @@ impl Gateway {
 
         let reaper = inner.clone();
         tokio::spawn(async move { reaper.reap_loop().await });
+
+        // F2: exited runtimes must leave the routing map, otherwise they stay
+        // listable and attachable for the life of the hub.
+        let exits = inner.clone();
+        tokio::spawn(async move { exits.watch_exits().await });
 
         Ok(Self {
             inner,
@@ -354,6 +379,63 @@ impl GatewayInner {
         }
     }
 
+    /// Removes a runtime from the routing map once its exit frame has been
+    /// broadcast. The replay spill file is deleted by `ReplayBuffer`'s `Drop`
+    /// once the last holder of the buffer (the session task and every draining
+    /// socket) releases it. Live sockets keep their own entry clones, so they
+    /// still drain the exit frame; new attaches get 404 (F2).
+    async fn watch_exits(self: Arc<Self>) {
+        let mut events = self.events.subscribe();
+        loop {
+            match events.recv().await {
+                Ok(GatewayEvent::RuntimeState {
+                    runtime_id,
+                    state: crate::protocol_shim::RuntimeState::Exited,
+                    ..
+                }) => {
+                    self.remove_exited(&runtime_id).await;
+                }
+                Ok(_) => {}
+                // A lagging subscriber must not end the loop permanently: F2 map
+                // removal and F5 file deletion would silently stop for the life of
+                // the hub. The missed batch may itself contain an Exited event, so
+                // reconcile the routing map from each entry's snapshot before
+                // continuing to future events.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    self.reconcile_exited().await;
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+
+    /// Removes an exited runtime from the routing map. Its replay spill file is
+    /// deleted by `ReplayBuffer`'s `Drop` impl once the last holder of the
+    /// buffer — the session task and every draining socket — releases it, so
+    /// the file is never orphaned and is never unlinked while a socket still
+    /// reads spilled history from it.
+    async fn remove_exited(&self, runtime_id: &str) {
+        self.runtimes.lock().await.remove(runtime_id);
+    }
+
+    /// Recovers from a lagged broadcast batch: any runtime whose snapshot is
+    /// already Exited left the routing map and spill file behind if its exit
+    /// frame was among the dropped events.
+    async fn reconcile_exited(&self) {
+        let exited: Vec<String> = {
+            let map = self.runtimes.lock().await;
+            map.iter()
+                .filter(|(_, entry)| {
+                    entry.snapshot.borrow().info.state == crate::protocol_shim::RuntimeState::Exited
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in exited {
+            self.remove_exited(&id).await;
+        }
+    }
+
     async fn reap_once(&self) {
         let ttl = self.config.detached_idle_ttl;
         let ids: Vec<String> = {
@@ -402,7 +484,9 @@ impl GatewayInner {
                 stderr_log: Some(stderr),
                 max_frames: self.config.max_replay_frames,
                 max_bytes: self.config.max_replay_bytes,
+                max_spill_bytes: self.config.max_replay_spill_bytes,
                 initialize_timeout: self.config.initialize_timeout,
+                session_start_delay: self.config.session_start_delay,
                 hub_version: self.config.hub_version.clone(),
                 audience: self.config.permission_audience,
                 log_methods: self.config.log_acp_methods,
@@ -416,14 +500,35 @@ impl GatewayInner {
                 tracing::warn!(error = %message, "agent initialize failed");
             }
         })?;
-        self.runtimes.lock().await.insert(id, started.entry.clone());
-        let _ = tokio::time::timeout(Duration::from_secs(2), started.ready).await;
+        self.runtimes
+            .lock()
+            .await
+            .insert(id.clone(), started.entry.clone());
+        // F3: the ready gate must actually gate. A timeout (or a session task
+        // that died before its first publish) means this runtime can never
+        // emit frames; stop it and fail the request instead of handing the
+        // client an unready id.
+        match tokio::time::timeout(self.config.ready_timeout, started.ready).await {
+            Ok(Ok(())) => {}
+            _ => {
+                tracing::warn!(runtime = %id, "agent did not become ready; stopping the runtime");
+                let _ = self.stop_runtime(&id, None).await;
+                return Err(GatewayError::Agent(
+                    "agent did not become ready in time".into(),
+                ));
+            }
+        }
         Ok(started.entry.info())
     }
 
     async fn fresh_id(&self) -> String {
         loop {
-            let id = format!("rt_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+            // Full 128-bit UUID: replay spill files are keyed by runtime id and
+            // deleted by `ReplayBuffer::drop`, so ids must never be reused even
+            // after an exited runtime has left the live map (a draining socket
+            // may still hold its buffer). The 8-hex prefix once let a collision
+            // make an old buffer delete a new runtime's spill file.
+            let id = format!("rt_{}", uuid::Uuid::new_v4().simple());
             if !self.runtimes.lock().await.contains_key(&id) {
                 return id;
             }
@@ -553,8 +658,8 @@ fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/health", get(health))
         .route("/v1/runtimes", get(list_runtimes).post(create_runtime))
-        .route("/v1/runtimes/:id", delete(delete_runtime))
-        .route("/v1/runtimes/:id/stream", get(stream_ws))
+        .route("/v1/runtimes/{id}", delete(delete_runtime))
+        .route("/v1/runtimes/{id}/stream", get(stream_ws))
         .route("/v1/events", get(events_ws))
         .fallback(not_found)
         .with_state(state)
@@ -651,10 +756,12 @@ async fn stream_ws(
         Ok(device) => device,
         Err(response) => return response,
     };
-    if let Some(device) = &preset {
-        if state.inner.entry(&id, Some(device)).await.is_err() {
-            return error_response(GatewayError::NotFound);
-        }
+    // 404 before the upgrade for a missing runtime regardless of how the
+    // client authenticates: header-auth also enforces ownership here, while a
+    // first-frame-auth client (no Authorization header) only learns existence,
+    // with ownership still enforced after authentication.
+    if state.inner.entry(&id, preset.as_deref()).await.is_err() {
+        return error_response(GatewayError::NotFound);
     }
     let after = query.after_seq.unwrap_or(0);
     ws.on_upgrade(move |socket| async move {
@@ -764,13 +871,29 @@ async fn run_stream(
     let mut kicks = state.inner.events.subscribe();
     let historical = entry.buffer.lock().await.after(after_seq);
     let mut last = after_seq;
+    let mut saw_exit = false;
     for frame in historical {
+        saw_exit |= is_exit_frame(&frame);
         if send_frame(&mut sink, &frame).await.is_err() {
             let _ = entry.cmds.send(runtime::Cmd::Detach(gen)).await;
             return Err("send failed".into());
         }
         last = frame.seq;
     }
+    if saw_exit {
+        // The exit frame is terminal: nothing else will arrive. Close cleanly
+        // so the client ends the stream and the replay buffer (and its spill
+        // file) is released instead of being held open by an idle socket.
+        let _ = close_with(&mut sink, 1000, "").await;
+        let _ = entry.cmds.send(runtime::Cmd::Detach(gen)).await;
+        return Ok(());
+    }
+    // F4: bound inbound phone frames per connection. Every text frame counts
+    // (including malformed ones), so a flood cannot spin the parse/relay loop.
+    let limiter = crate::remote::RateLimiter::new(
+        state.inner.config.ws_frame_limit,
+        state.inner.config.ws_frame_window,
+    );
     let mut ping = tokio::time::interval(state.inner.config.keepalive);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ping.tick().await;
@@ -782,11 +905,20 @@ async fn run_stream(
         }
         tokio::select! {
             _ = ping.tick() => {
-                outbound.push_back(Message::Ping(Vec::new()));
+                outbound.push_back(Message::Ping(Vec::new().into()));
             }
             incoming = stream.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
+                        if !limiter.check("conn") {
+                            state.inner.audit.record(json!({
+                                "kind": "ws_rate_limited",
+                                "runtimeId": runtime_id,
+                                "device": device
+                            }));
+                            let _ = close_with(&mut sink, 4429, "rate limited").await;
+                            break;
+                        }
                         match serde_json::from_str::<ClientFrame>(&text) {
                             Ok(ClientFrame::Ack { seq }) => {
                                 let _ = entry.cmds.send(runtime::Cmd::Ack(seq)).await;
@@ -818,12 +950,14 @@ async fn run_stream(
                 match live_msg {
                     Ok(frame) => {
                         if frame.seq > last {
+                            saw_exit |= is_exit_frame(&frame);
                             outbound.push_back(text_message(&frame.body));
                             last = frame.seq;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         for frame in entry.buffer.lock().await.after(last) {
+                            saw_exit |= is_exit_frame(&frame);
                             outbound.push_back(text_message(&frame.body));
                             last = frame.seq;
                         }
@@ -845,6 +979,12 @@ async fn run_stream(
                 let _ = entry.cmds.send(runtime::Cmd::Detach(gen)).await;
                 return Err("send failed".into());
             }
+        }
+        if saw_exit {
+            // Flush the terminal exit frame, then close so the client ends the
+            // stream and the replay buffer (and its spill file) is released.
+            let _ = close_with(&mut sink, 1000, "").await;
+            break;
         }
     }
     let _ = entry.cmds.send(runtime::Cmd::Detach(gen)).await;
@@ -868,19 +1008,34 @@ async fn run_events(
         },
     };
     let mut kicks = state.inner.events.subscribe();
+    // Bound inbound frames per connection: the events endpoint answers every
+    // `{"t":"ping"}` with a pong, so an unthrottled client could force
+    // unbounded parse/relay work. Mirrors the runtime stream limiter (F4).
+    let limiter = crate::remote::RateLimiter::new(
+        state.inner.config.ws_frame_limit,
+        state.inner.config.ws_frame_window,
+    );
     let mut ping = tokio::time::interval(state.inner.config.keepalive);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ping.tick().await;
     loop {
         tokio::select! {
             _ = ping.tick() => {
-                if sink.send(Message::Ping(Vec::new())).await.is_err() {
+                if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
                 }
             }
             incoming = stream.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
+                        if !limiter.check("conn") {
+                            state.inner.audit.record(json!({
+                                "kind": "events_rate_limited",
+                                "device": device
+                            }));
+                            let _ = close_with(&mut sink, 4429, "rate limited").await;
+                            break;
+                        }
                         if let Ok(ClientFrame::Ping) = serde_json::from_str::<ClientFrame>(&text) {
                             if sink.send(Message::Text(r#"{"t":"pong"}"#.into())).await.is_err() {
                                 break;
@@ -901,7 +1056,7 @@ async fn run_events(
                     Ok(event) => {
                         if event.visible_to(&device) {
                             let text = serde_json::to_string(&event).unwrap_or_else(|_| "{}".into());
-                            if sink.send(Message::Text(text)).await.is_err() {
+                            if sink.send(Message::Text(text.into())).await.is_err() {
                                 break;
                             }
                         }
@@ -948,7 +1103,11 @@ async fn send_frame(
 }
 
 fn text_message(body: &Value) -> Message {
-    Message::Text(body.to_string())
+    Message::Text(body.to_string().into())
+}
+
+fn is_exit_frame(frame: &SequencedFrame) -> bool {
+    frame.body.get("t").and_then(|t| t.as_str()) == Some("exit")
 }
 
 async fn close_with(
@@ -1039,4 +1198,143 @@ fn rfc3339(time: SystemTime) -> String {
     OffsetDateTime::from(time)
         .format(&Rfc3339)
         .unwrap_or_else(|_| "unknown".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::MapAuthenticator;
+    use crate::fake::FakeAcpAgent;
+
+    /// F2/F5 regression: when the exit watcher lags and an Exited frame is in
+    /// the dropped batch, the routing map must be reconciled from the entry
+    /// snapshots — the exited runtime leaves the map and its spill file is
+    /// deleted — instead of lingering forever.
+    #[tokio::test]
+    async fn lagged_exit_is_reconciled_from_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let replay_dir = dir.path().join("replay");
+        std::fs::create_dir_all(&replay_dir).unwrap();
+        let log_dir = dir.path().join("logs");
+
+        let agents: Arc<dyn AgentFactory> = Arc::new(FakeAcpAgent::new());
+        let auth: Arc<dyn Authenticator> = Arc::new(MapAuthenticator::single("tok", "dev"));
+        let mut config = GatewayConfig::new(agents, auth);
+        config.replay_dir = replay_dir.clone();
+        config.log_dir = log_dir.clone();
+
+        let id = "lagged-exit".to_string();
+        let spill = replay_dir.join(format!("{id}.replay.jsonl"));
+        std::fs::write(&spill, b"{\"t\":\"state\"}\n").unwrap();
+
+        let (events, _) = broadcast::channel(256);
+        let (shutdown, _) = watch::channel(false);
+        let entry = crate::runtime::RuntimeEntry::exited_for_test(&id, &replay_dir);
+        let inner = Arc::new(GatewayInner {
+            config,
+            runtimes: Mutex::new(HashMap::from([(id.clone(), entry)])),
+            events,
+            pause: std::sync::Mutex::new(PauseState {
+                paused: false,
+                paused_until: None,
+                generation: 0,
+            }),
+            shutdown,
+            audit: AuditLog::new(&log_dir),
+            revoked: Mutex::new(HashSet::new()),
+        });
+
+        inner.reconcile_exited().await;
+
+        assert!(
+            inner.runtimes.lock().await.is_empty(),
+            "exited runtime must leave the routing map"
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while spill.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "spill file was not deleted"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// F2/F5 regression (dispatch wiring): a real `RecvError::Lagged` in the
+    /// exit watcher must trigger `reconcile_exited` and keep draining, not end
+    /// the loop. The helper test above exercises the reconcile body directly;
+    /// this one pins the `Err(Lagged) => reconcile_exited()` arm in
+    /// `watch_exits` by overflowing a capacity-1 broadcast channel.
+    #[tokio::test]
+    async fn watch_exits_reconciles_after_a_lagged_broadcast() {
+        let dir = tempfile::tempdir().unwrap();
+        let replay_dir = dir.path().join("replay");
+        std::fs::create_dir_all(&replay_dir).unwrap();
+        let log_dir = dir.path().join("logs");
+
+        let agents: Arc<dyn AgentFactory> = Arc::new(FakeAcpAgent::new());
+        let auth: Arc<dyn Authenticator> = Arc::new(MapAuthenticator::single("tok", "dev"));
+        let mut config = GatewayConfig::new(agents, auth);
+        config.replay_dir = replay_dir.clone();
+        config.log_dir = log_dir.clone();
+
+        let id = "lagged-exit".to_string();
+        let spill = replay_dir.join(format!("{id}.replay.jsonl"));
+        std::fs::write(&spill, b"{\"t\":\"state\"}\n").unwrap();
+
+        // Capacity 1: the watcher lags as soon as more than one event is sent
+        // while it is suspended, so the Lagged arm is hit deterministically.
+        let (events, _) = broadcast::channel(1);
+        let (shutdown, _) = watch::channel(false);
+        let entry = crate::runtime::RuntimeEntry::exited_for_test(&id, &replay_dir);
+        let inner = Arc::new(GatewayInner {
+            config,
+            runtimes: Mutex::new(HashMap::from([(id.clone(), entry)])),
+            events,
+            pause: std::sync::Mutex::new(PauseState {
+                paused: false,
+                paused_until: None,
+                generation: 0,
+            }),
+            shutdown,
+            audit: AuditLog::new(&log_dir),
+            revoked: Mutex::new(HashSet::new()),
+        });
+
+        let watcher = tokio::spawn(inner.clone().watch_exits());
+
+        // Wait until the watcher has subscribed, then overflow the channel
+        // synchronously. This test runs on a current-thread runtime, so the
+        // watcher cannot run between these sends: the next `recv` returns
+        // `Lagged` instead of consuming a frame.
+        while inner.events.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+        for i in 0..3 {
+            let _ = inner.events.send(GatewayEvent::RuntimeState {
+                runtime_id: format!("noise-{i}"),
+                state: crate::protocol_shim::RuntimeState::Ready,
+                last_seq: 0,
+                owner_device: "dev".into(),
+            });
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !inner.runtimes.lock().await.is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "lagged watcher did not reconcile the exited runtime"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while spill.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "spill file was not deleted"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        watcher.abort();
+    }
 }

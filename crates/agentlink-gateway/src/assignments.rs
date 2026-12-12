@@ -94,7 +94,9 @@ impl FileAssignmentStore {
         let mut entries = BTreeMap::new();
         match std::fs::read_to_string(&path) {
             Ok(raw) => {
-                let stored: Vec<AgentAssignment> = serde_json::from_str(&raw).map_err(|error| {
+                // Tolerate a UTF-8 BOM from an editor or PowerShell writer.
+                let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+                let stored: Vec<AgentAssignment> = serde_json::from_str(raw).map_err(|error| {
                     GatewayError::Internal(format!("assignments file is invalid: {error}"))
                 })?;
                 for assignment in stored {
@@ -131,8 +133,9 @@ impl AssignmentStore for FileAssignmentStore {
 
     fn put(&self, assignment: AgentAssignment) -> Result<(), GatewayError> {
         let mut guard = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        guard.insert(assignment.agent_id.clone(), assignment);
-        let body = serde_json::to_vec_pretty(&guard.values().collect::<Vec<_>>())
+        let mut staged = guard.clone();
+        staged.insert(assignment.agent_id.clone(), assignment);
+        let body = serde_json::to_vec_pretty(&staged.values().collect::<Vec<_>>())
             .map_err(|error| GatewayError::Internal(format!("assignments encode: {error}")))?;
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -151,7 +154,11 @@ impl AssignmentStore for FileAssignmentStore {
             file.write_all(&body)?;
             file.sync_all()?;
         }
-        std::fs::rename(&temp, &self.path)?;
+        if let Err(error) = std::fs::rename(&temp, &self.path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error.into());
+        }
+        *guard = staged;
         Ok(())
     }
 }
@@ -205,6 +212,22 @@ mod tests {
     }
 
     #[test]
+    fn file_store_accepts_a_utf8_bom() {
+        let dir = std::env::temp_dir().join(format!("agentlink-assign-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("assignments.json");
+        std::fs::write(
+            &path,
+            "\u{feff}[{\"agentId\":\"a\",\"provider\":\"ollama\",\"modelId\":\"m\",\"updatedAt\":\"now\"}]",
+        )
+        .unwrap();
+        let store = FileAssignmentStore::open(&path).unwrap();
+        assert_eq!(store.list().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn file_store_rejects_corrupt_state() {
         let dir = std::env::temp_dir().join(format!("agentlink-assign-bad-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -212,6 +235,37 @@ mod tests {
         let path = dir.join("assignments.json");
         std::fs::write(&path, "not json").unwrap();
         assert!(FileAssignmentStore::open(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_store_leaves_in_memory_state_unchanged_when_rename_fails() {
+        let dir =
+            std::env::temp_dir().join(format!("agentlink-assign-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("assignments.json");
+        let store = FileAssignmentStore::open(&path).unwrap();
+        store
+            .put(AgentAssignment::new("agent-1", "ollama", "llama3:8b", None))
+            .unwrap();
+        // Replace the target file with a non-empty directory so rename fails on
+        // both Windows and Unix (even when running as root).
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(path.join("blocker")).unwrap();
+        std::fs::write(path.join("blocker").join("keep"), "x").unwrap();
+
+        let err = store.put(AgentAssignment::new(
+            "agent-1",
+            "lmstudio",
+            "qwen3:8b",
+            Some(0),
+        ));
+        assert!(err.is_err(), "rename onto a non-empty directory must fail");
+        let rows = store.list();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].provider, "ollama");
+        assert_eq!(rows[0].model, "llama3:8b");
+        assert_eq!(rows[0].gpu, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

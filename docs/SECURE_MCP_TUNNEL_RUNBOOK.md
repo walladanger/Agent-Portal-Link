@@ -72,7 +72,23 @@ Keep it running. Operator surfaces: http://127.0.0.1:<port>/healthz, /readyz, /u
 
 ## OpenCode runtime note
 
-`opencode run` requires a model with sufficient context (>= 12k tokens recommended). The default local model `qwen3.8-27b` (8192 ctx) is insufficient and will fail with "exceeds the available context size". Use a model with larger context (e.g. `opencodex/xai/grok-4.5` or a configured cloud model) via `--model`. Or increase the local model's context.
+`opencode run` requires a model with sufficient context. On this host the default
+model `lmstudio/qwen3.8-27b` is loaded by LM Studio at `loaded_context_length=8192`,
+but OpenCode's build prompt is ~10k tokens, so `run` fails with
+`exceeds the available context size (8192 tokens)`.
+
+Fix (local, free) — reload the model at >= 16k context on an idle 3090:
+
+```
+lms load qwen3.8-27b --context-length 32768 --gpu max -y
+```
+
+`lms` is at `C:\Users\Warwick\.lmstudio\bin\lms.exe`. Check impact first with
+`lms load qwen3.8-27b --context-length 32768 --gpu max --estimate-only`.
+
+Or use a cloud model with large context via `--model` / `OPENCODE_DEFAULT_MODEL`
+(e.g. `deepseek/deepseek-v4-pro`). The MCP server and GitHub task queue both honor
+`OPENCODE_DEFAULT_MODEL`.
 
 ## OpenBot (separate tunnel, same pattern)
 

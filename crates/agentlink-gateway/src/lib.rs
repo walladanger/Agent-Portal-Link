@@ -89,8 +89,9 @@ pub use providers::{
     ProviderKind, ProviderRegistry, ProviderSnapshot, PythonProbe, UnslothAdapter,
 };
 pub use remote::{
-    router as v1_router, serve_loopback as serve_v1, serve_loopback_listener as serve_v1_listener,
-    Limits, RemoteState,
+    router as v1_router, router_with_routes as v1_router_with_routes, serve_loopback as serve_v1,
+    serve_loopback_listener as serve_v1_listener,
+    serve_loopback_listener_with_routes as serve_v1_listener_with_routes, Limits, RemoteState,
 };
 pub use runtime::{PendingPermissionInfo, PermissionOptionInfo, RuntimeInfo};
 pub use scope::{

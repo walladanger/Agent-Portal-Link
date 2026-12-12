@@ -45,6 +45,7 @@ pub struct LocateContext<'a> {
     /// Ask `where.exe` as a last resort. Set only when `path_dirs` came from
     /// the process environment; an explicit list (tests, sandboxes) must not
     /// see host PATH entries.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub search_host_path: bool,
 }
 

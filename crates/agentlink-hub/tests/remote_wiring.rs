@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use agentlink_gateway::{HttpRequest, HttpTransport, LoopbackHttp};
+use agentlink_pairing::protocol_shim::{DeviceInfo, RedeemRequest};
+use agentlink_pairing::{DevicePairing, FixedPairingCode, PairingBuilder};
 use tokio::sync::watch;
 
 #[path = "../src/remote.rs"]
@@ -31,6 +33,7 @@ fn config(dir: &std::path::Path) -> remote::RemoteApiConfig {
         openbot_agent: Some("admin".into()),
         workspace_roots: vec![PathBuf::from(".")],
         assignments_file: dir.join("assignments.json"),
+        pairing_database: dir.join("hub.db"),
     }
 }
 
@@ -68,6 +71,10 @@ async fn starts_a_live_loopback_listener_that_requires_the_owner_key() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["ok"], true);
 
+    // Pairing routes share the gateway listener and require a device token.
+    let (status, _body) = get(&format!("{base}/v1/devices"), None).await;
+    assert_eq!(status, 401);
+
     // The listener answers before any credential: 401, not a connection error.
     let (status, body) = get(&format!("{base}/v1/local-ai/status"), None).await;
     assert_eq!(status, 401, "{body}");
@@ -95,6 +102,74 @@ async fn starts_a_live_loopback_listener_that_requires_the_owner_key() {
     .await;
     assert_eq!(status, 503, "{body}");
     assert_eq!(body["error"], "unavailable");
+
+    let _ = tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), started.task).await;
+}
+
+#[tokio::test]
+async fn paired_token_works_on_the_hub_api_and_self_revocation_takes_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_dir = dir.path().join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let pairing = PairingBuilder::memory()
+        .entropy(std::sync::Arc::new(FixedPairingCode {
+            code: "B".repeat(27),
+        }))
+        .build()
+        .unwrap();
+    let issued = pairing.issue_code().unwrap();
+    let (tx, rx) = watch::channel(false);
+
+    let started = remote::start_with_pairing(config(dir.path()), pairing, &log_dir, rx)
+        .await
+        .expect("v1 API should start with the pairing service");
+    let base = format!("http://{}", started.listen);
+    let redeem = HttpRequest::post_json(
+        format!("{base}/v1/pair/redeem"),
+        serde_json::to_value(RedeemRequest {
+            hcode: issued.code,
+            device: DeviceInfo {
+                name: "Test phone".into(),
+                install_id: Some("install-test".into()),
+                device_id: None,
+                platform: Some("android".into()),
+                app_version: Some("test".into()),
+            },
+        })
+        .unwrap(),
+    );
+    let redeemed = LoopbackHttp.send(redeem).await.unwrap();
+    assert_eq!(redeemed.status, 200, "{}", redeemed.text_lossy());
+    let redeemed: serde_json::Value = redeemed.json().unwrap();
+    let token = redeemed["token"].as_str().unwrap();
+    let device_id = redeemed["deviceId"].as_str().unwrap();
+
+    let (status, body) = get(&format!("{base}/v1/local-ai/status"), Some(token)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["scopes"],
+        serde_json::json!([
+            "local_ai:read",
+            "local_ai:manage",
+            "agents:read",
+            "agents:run",
+            "mcp:invoke"
+        ])
+    );
+
+    let (status, body) = get(&format!("{base}/v1/devices"), Some(token)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["devices"][0]["id"], device_id);
+    assert_eq!(body["devices"][0]["self"], true);
+
+    let mut revoke = HttpRequest::get(format!("{base}/v1/devices/{device_id}"));
+    revoke.method = "DELETE".into();
+    let revoked = LoopbackHttp.send(revoke.with_bearer(token)).await.unwrap();
+    assert_eq!(revoked.status, 204, "{}", revoked.text_lossy());
+
+    let (status, body) = get(&format!("{base}/v1/local-ai/status"), Some(token)).await;
+    assert_eq!(status, 401, "{body}");
 
     let _ = tx.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(5), started.task).await;
