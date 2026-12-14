@@ -54,8 +54,16 @@ jobs:
           # This will handover control about PR rejection to the GitHub side
           max-allowed-issues: 2147483647
 
+      - name: Assign SARIF run categories
+        run: |
+          jq '.runs |= (group_by(.tool.driver.name) | map(
+            sort_by(.tool.driver.version, ([.artifacts[]?.location.uri] | sort)) |
+            to_entries | map(.key as $index | .value |
+              .automationDetails.id = ("codacy/" + ($index | tostring) + "/"))
+          ) | add // [])' results.sarif > results-categorized.sarif
+
       # Upload the SARIF file generated in the previous step
       - name: Upload SARIF results file
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: results.sarif
+          sarif_file: results-categorized.sarif
