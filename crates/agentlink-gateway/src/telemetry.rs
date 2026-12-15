@@ -334,6 +334,7 @@ pub fn plan_vram_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use std::sync::Mutex;
 
     #[test]
@@ -388,12 +389,14 @@ mod tests {
         assert_eq!(overflow.oversubscribed_mib, 7_424);
     }
 
+    #[cfg(windows)]
     struct FakeRunner {
         gpus: String,
         host: String,
         calls: Mutex<Vec<String>>,
     }
 
+    #[cfg(windows)]
     #[async_trait]
     impl CommandRunner for FakeRunner {
         async fn run(&self, program: &str, _args: &[String]) -> Result<String, GatewayError> {
@@ -406,6 +409,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(windows)]
     async fn snapshot_combines_gpu_and_host_without_inventing_values() {
         let runner = Arc::new(FakeRunner {
             gpus: "0, RTX 3090, GPU-a, 24576, 1024, 4, 44, 90\n".into(),

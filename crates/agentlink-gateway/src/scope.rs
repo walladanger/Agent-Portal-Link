@@ -280,7 +280,7 @@ fn random_token() -> Result<String, GatewayError> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 fn system_binary(name: &str) -> std::path::PathBuf {
     match std::env::var("SystemRoot") {
         Ok(root) if !root.is_empty() => std::path::Path::new(&root).join("System32").join(name),
