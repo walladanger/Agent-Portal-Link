@@ -12,7 +12,7 @@ Unsigned Windows distribution for Agent Link Companion. Signing waits on a publi
 | `stage-payload.ps1` | Files the NSIS installer packs. |
 | `ensure-workspace.ps1` | Verifies the workspace manifest loads; writes nothing. |
 
-The installer sources are in `installer/`. The workflow is `.github/workflows/release.yml`. It runs on `windows-latest` and uploads an unsigned per-user NSIS installer. It does not publish a GitHub Release and it does not attach `latest.json` as the updater endpoint.
+The installer sources are in `installer/`. The workflow is `.github/workflows/windows-installer.yml`. It runs on `windows-latest`, only by hand or on a `vX.Y.Z` tag, and uploads an unsigned per-user NSIS installer plus a portable `agentlink-hub.exe`. It does not run `cargo deny`. It does not publish a GitHub Release and it does not attach `latest.json` as the updater endpoint.
 
 Build locally on Windows, from the repo root:
 

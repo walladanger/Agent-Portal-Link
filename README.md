@@ -39,7 +39,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
 
-`cargo check --target x86_64-pc-windows-gnu` typechecks the Windows-only pipe, job-object, and Credential Manager code. CI runs fmt, clippy, and tests on `ubuntu-latest` and `windows-latest`. The node job runs only when `apps/tray/package.json` exists. The manual Release workflow builds the unsigned NSIS installer and runs `cargo deny` for licenses, bans, and sources.
+`cargo check --target x86_64-pc-windows-gnu` typechecks the Windows-only pipe, job-object, and Credential Manager code. CI runs fmt, clippy, and tests on `ubuntu-latest` and `windows-latest`. The node job runs only when `apps/tray/package.json` exists. The `Windows installer` workflow (`.github/workflows/windows-installer.yml`) builds the unsigned per-user NSIS installer and a portable `agentlink-hub.exe`. It runs when started by hand from the Actions tab or when a `vX.Y.Z` tag is pushed, and uploads both files as one workflow artifact.
 
 The hub binary:
 
