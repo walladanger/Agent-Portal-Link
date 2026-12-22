@@ -53,7 +53,7 @@ A second copy exits with `already running` and status 3.
 ## Config and files
 
 | Item | Location |
-|---|---|
+| --- | --- |
 | Config | `%APPDATA%\AgentLink\config.toml` (no secrets) |
 | Agent manifests | `%APPDATA%\AgentLink\agents\` |
 | State | `%LOCALAPPDATA%\AgentLink\hub.db` |

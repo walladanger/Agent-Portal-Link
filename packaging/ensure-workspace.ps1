@@ -17,7 +17,7 @@ try {
   if ($members -match "apps/tray") {
     throw "Cargo.toml still lists apps/tray as a member; that crate is not tracked"
   }
-  Write-Host "workspace manifest loads without a placeholder"
+  Write-Information "workspace manifest loads without a placeholder" -InformationAction Continue
 }
 finally {
   Pop-Location

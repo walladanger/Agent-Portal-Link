@@ -6,6 +6,7 @@
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{self, Command};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -28,9 +29,17 @@ fn main() {
     }
 }
 
+fn own_exe() -> PathBuf {
+    // The parent passes this path. `current_exe` is not used: its result can be
+    // changed by whoever launches the process.
+    env::var_os("AGENTLINK_SPAWN_TREE_EXE")
+        .map(PathBuf::from)
+        .expect("AGENTLINK_SPAWN_TREE_EXE")
+}
+
 fn tree(dir: &str) {
     fs::create_dir_all(dir).ok();
-    let exe = env::current_exe().expect("current exe");
+    let exe = own_exe();
     pause();
     let mut child = Command::new(exe)
         .arg("--child")
@@ -43,7 +52,7 @@ fn tree(dir: &str) {
 }
 
 fn child(dir: &str) {
-    let exe = env::current_exe().expect("current exe");
+    let exe = own_exe();
     pause();
     let mut grandchild = Command::new(exe)
         .arg("--grandchild")

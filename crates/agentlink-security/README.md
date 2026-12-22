@@ -5,7 +5,7 @@ Security controls for Agent Link Companion. The hub should construct `SecurityHu
 ## What the hub calls
 
 | Need | API |
-|---|---|
+| --- | --- |
 | Unauthenticated route check | `SecurityHub::unauthenticated_status` — 200 only for `GET /v1/health` on an allowed origin, 403 for a bad origin, 401 otherwise |
 | Pairing redeem | `SecurityHub::redeem` |
 | Device token | `TokenVault::issue_device_token`, `verify_device_token` |

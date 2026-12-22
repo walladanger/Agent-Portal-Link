@@ -357,8 +357,9 @@ function resolveWindowsShim(shimPath) {
   // Match npm-style shims pointing to "%~dp0\..." or "%dp0%\..." (.js/.mjs/.cjs/.exe)
   const re = /"%(?:~dp0|dp0%)[\\/]?([^"\r\n]+?\.(?:mjs|cjs|js|exe))"/gi;
   let nativeExe = null;
-  let match;
-  while ((match = re.exec(content)) !== null) {
+  for (;;) {
+    const match = re.exec(content);
+    if (match === null) break;
     const candidate = resolve(shimDir, match[1].replace(/[\\/]+/g, join("a", "b").slice(1, -1)));
     if (!existsSync(candidate)) continue;
     const ext = extname(candidate).toLowerCase();
@@ -367,7 +368,7 @@ function resolveWindowsShim(shimPath) {
   }
   if (nativeExe) return { command: nativeExe, prefixArgs: [] };
   // Also check for a sibling native .exe with the same stem.
-  const siblingExe = shimPath.slice(0, -extname(shimPath).length) + ".exe";
+  const siblingExe = `${shimPath.slice(0, -extname(shimPath).length)}.exe`;
   if (existsSync(siblingExe)) return { command: siblingExe, prefixArgs: [] };
   throw new Error(
     `Cannot resolve ${shimPath} to a native executable or JS entrypoint without invoking a shell; set OPENCODE_BIN to the actual binary or .js/.mjs entrypoint`,
@@ -479,14 +480,14 @@ async function handle(message) {
         } else if (tool.name === "opencode_run") {
           const cliArgs = buildOpencodeRunArgs(args);
           const r = await runOpencode(cliArgs, 180000);
-          result = (r.stdout + (r.stderr ? "\n--- stderr ---\n" + r.stderr : "")).trim();
+          result = `${r.stdout}${r.stderr ? `\n--- stderr ---\n${r.stderr}` : ""}`.trim();
         } else if (tool.name === "task_status" || tool.name === "task_result") {
           if (typeof args.task_id !== "string" || !args.task_id.trim()) throw new Error("task_id required");
           const store = readTaskStore();
           const t = store.tasks?.[args.task_id];
           if (!t) throw new Error("unknown task");
           result = tool.name === "task_status"
-            ? `status=${t.status} repo=${t.repo} issue=${t.issue} created=${t.createdAt}` + (t.completedAt ? ` completed=${t.completedAt}` : "")
+            ? `status=${t.status} repo=${t.repo} issue=${t.issue} created=${t.createdAt}${t.completedAt ? ` completed=${t.completedAt}` : ""}`
             : (t.result || t.error || "(no result yet)");
         } else if (tool.name === "task_cancel") {
           if (typeof args.task_id !== "string" || !args.task_id.trim()) throw new Error("task_id required");

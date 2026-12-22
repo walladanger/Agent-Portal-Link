@@ -118,10 +118,14 @@ async fn stopping_a_runtime_kills_grandchildren_and_detach_does_not() {
     let tree = dir.join("tree");
     fs::create_dir_all(&tree).unwrap();
     let program = PathBuf::from(env!("CARGO_BIN_EXE_spawn-tree"));
-    let req = request(
+    let mut req = request(
         &dir,
-        program,
+        program.clone(),
         vec!["--tree".into(), tree.display().to_string()],
+    );
+    req.env.insert(
+        "AGENTLINK_SPAWN_TREE_EXE".into(),
+        EnvValue::Literal(program.display().to_string()),
     );
     let supervisor = Supervisor::new(std::sync::Arc::new(MemorySecretStore::new()));
     let started = supervisor.start(req.clone()).await.unwrap();

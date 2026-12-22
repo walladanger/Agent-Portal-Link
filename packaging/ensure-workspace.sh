@@ -5,7 +5,7 @@
 # Cargo.toml listed it. The member is gone, so this now verifies the manifest
 # and writes nothing; a failure means the workspace regressed.
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 cargo metadata --format-version 1 --no-deps >/dev/null
 if grep -q 'apps/tray' Cargo.toml; then

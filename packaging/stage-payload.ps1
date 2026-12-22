@@ -54,4 +54,4 @@ Copy-Item (Join-Path $root "crates\agentlink-security\THREAT_CHECKLIST.md") $pay
 
 Copy-Item (Join-Path $root "packaging\supply-chain\CDLA-Permissive-2.0.txt") $payload
 
-Write-Host ("staged {0} with executables: {1}" -f $payload, ($staged -join ", "))
+Write-Information ("staged {0} with executables: {1}" -f $payload, ($staged -join ", ")) -InformationAction Continue

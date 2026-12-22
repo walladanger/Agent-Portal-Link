@@ -5,6 +5,7 @@ Date: 2026-12-07. Author: OpenCode (implementation/deployment engineer).
 ## 1. Completed implementation work
 
 ### Agent Link Companion (Rust gateway) — `agent-link-companion-wt-gateway` / branch `feat/remote-gateway-local-providers`
+
 - Baseline verified: `cargo test -p agentlink-gateway` → 14 tests pass; `cargo fmt`/`clippy` not re-run this session.
 - Existing, working infrastructure confirmed (all merged on `main`):
   - `agentlink-core`: config, paths, logging, lock, admin pipe, `/v1/health` on 127.0.0.1:18765.
@@ -17,11 +18,13 @@ Date: 2026-12-07. Author: OpenCode (implementation/deployment engineer).
 - No MCP Streamable HTTP transport yet (gap — see blockers). Raw backend listeners remain private (loopback only).
 
 ### OpenBot support bridge — `openbot-wt-bridge` / branch `feat/openbot-remote-bridge-verification`
+
 - Implemented loopback-only HTTP bridge: `tools/openbot-support-bridge/server/http-bridge.mjs` (749 lines).
   - Strict 127.0.0.1 bind (`assertLoopbackBind`), Host/Origin/remote-address checks, bearer auth (timing-safe), scoped tokens (`openbot:read` / `openbot:run`), fixed tool allowlist (13 read + 10 run tools), idempotent task submission with digest conflict detection, task cancel with upstream cancel, bounded log excerpts with multi-source redaction, reconnect state reconciliation, approval boundary visibility, CLI lifecycle (`--serve`/`status`/`shutdown`).
 - E2E: `scripts/openbot-support-bridge-e2e.mjs` (expanded +473 lines) exercises the full bridge. In progress at report time; 8/8 sub-checks passed so far (loopback bind, auth/scope, idempotency, reconnect/cancel, redaction, CLI lifecycle).
 
 ### Agent Portal (Android) — `agent-portal-wt-local-ai` / branch `feat/android-local-ai-manager`
+
 - Local AI Manager screen implemented: `app/(tabs)/local-ai.tsx`, `components/local-ai/`, `lib/local-ai/`, `providers/local-ai-*`, `providers/services/local-ai-*`, `providers/services/local-ai-fixtures.ts`.
 - Gateway client, polling, secure token storage, diagnostics, confirmations, unit tests in place. Unpaired view labelled "preview".
 - Validation: `npm run typecheck` and `npm run typecheck:tests` pass; `npm run test:vitest` → 91 files / 832 tests pass; `test:ci:static` passed before final edits; `test:e2e:web` 108/109 (1 intermittent `chat.spec.mjs:299`, focused rerun passed).
@@ -113,5 +116,5 @@ Date: 2026-12-07. Author: OpenCode (implementation/deployment engineer).
 
 ## 14. GitHub task queue (secondary channel) + expanded MCP tools
 
-- GitHub task queue service: 	ools/github-task-queue/index.mjs + config.example.json + README.md. Polls allowed repos for gent-task labeled issues, validates submitters (allowlist), dedupes by task ID, executes via OpenCode, posts results, supports cancellation (gent-cancelled label), repo allowlist, audit log (JSONL). Arbitrary issue text treated as untrusted.
-- OpenCode MCP server expanded to 7 tools: added 	ask_status, 	ask_result, 	ask_cancel, connection_health (shared task store at ~/.agentlink/tasks.json). Verified locally.
+- GitHub task queue service: tools/github-task-queue/index.mjs + config.example.json + README.md. Polls allowed repos for agent-task labeled issues, validates submitters (allowlist), dedupes by task ID, executes via OpenCode, posts results, supports cancellation (agent-cancelled label), repo allowlist, audit log (JSONL). Arbitrary issue text treated as untrusted.
+- OpenCode MCP server expanded to 7 tools: added task_status, task_result, task_cancel, connection_health (shared task store at ~/.agentlink/tasks.json). Verified locally.

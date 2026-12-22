@@ -27,6 +27,7 @@ comments.
 ## ChatGPT submission flow
 
 ChatGPT creates a GitHub issue in an allowed repo with:
+
 - Label: `agent-task`
 - Title containing `agent-task:<task-id>` (or body line `Task-ID: <id>`)
 - Body: the task instructions (plain text, treated as untrusted).

@@ -144,7 +144,8 @@ fn valid_file_name(name: &str) -> bool {
 
 fn random_token() -> io::Result<String> {
     let mut bytes = [0u8; 16];
-    getrandom::getrandom(&mut bytes).map_err(|err| io::Error::other(err))?;
+    getrandom::getrandom(&mut bytes)
+        .map_err(|err| io::Error::new(io::ErrorKind::Other, err.to_string()))?;
     let mut out = String::with_capacity(32);
     for byte in bytes {
         out.push_str(&format!("{byte:02x}"));

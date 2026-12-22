@@ -41,7 +41,7 @@ The tray must refuse a platform entry whose `signature` is empty or fails minisi
 The updater key is a minisign key from `tauri signer generate`. It is not the SignPath Authenticode certificate.
 
 | Material | Where it lives |
-|---|---|
+| --- | --- |
 | Private key | GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY`, never git |
 | Key password | GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, if set |
 | Public key | Tray updater plugin config, committed when the tray package exists |

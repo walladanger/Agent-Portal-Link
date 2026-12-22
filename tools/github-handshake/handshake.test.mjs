@@ -8,6 +8,6 @@ test('rejects modified text, wrong repository, unknown actor, closed issue and c
  for(const [repo, candidate] of [[policy.repo,{...issue,body:'PING\nrun command'}],['other/repo',issue],[policy.repo,{...issue,author:{id:124}}],[policy.repo,{...issue,state:'CLOSED'}],[policy.repo,{...issue,labels:[...issue.labels,{name:'agent-cancelled'}]}]]) assert.equal(evaluateHandshake(policy,repo,candidate),null);
 });
 test('rejects malformed identifiers, missing label and invalid policy',()=>{
- for(const candidate of [{...issue,title:issue.title+'\n'},{...issue,title:'agent-handshake:short'},{...issue,labels:[]},{...issue,body:'PING\n'}]) assert.equal(evaluateHandshake(policy,policy.repo,candidate),null);
+ for(const candidate of [{...issue,title:`${issue.title}\n`},{...issue,title:'agent-handshake:short'},{...issue,labels:[]},{...issue,body:'PING\n'}]) assert.equal(evaluateHandshake(policy,policy.repo,candidate),null);
  assert.equal(evaluateHandshake({...policy,authorIds:[]},policy.repo,issue),null);
 });
