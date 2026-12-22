@@ -206,6 +206,10 @@ fn string_field(value: &Value, key: &str) -> Option<String> {
         .map(|item| item.to_string())
 }
 
+fn bool_field(value: &Value, key: &str) -> Option<bool> {
+    value.get(key).and_then(|item| item.as_bool())
+}
+
 // --- Ollama -----------------------------------------------------------------
 
 pub struct OllamaAdapter {
@@ -594,9 +598,13 @@ impl ProviderAdapter for UnslothAdapter {
                             id,
                             provider: ProviderKind::Unsloth.id(),
                             size_bytes: None,
-                            quantization: string_field(item, "quantization"),
+                            // Unsloth Studio reports the quantization as `quant`
+                            // on its OpenAI-compatible model list; older Studio
+                            // builds used `quantization`.
+                            quantization: string_field(item, "quant")
+                                .or_else(|| string_field(item, "quantization")),
                             context_length: u64_field(item, "context_length"),
-                            loaded: true,
+                            loaded: bool_field(item, "loaded").unwrap_or(false),
                             gpu: None,
                         });
                     }
@@ -957,6 +965,45 @@ mod tests {
             .notes
             .iter()
             .any(|note| note.contains("No native Unsloth Python package")));
+    }
+
+    #[tokio::test]
+    async fn unsloth_parses_studio_loaded_state_and_quant() {
+        let unsloth = UnslothAdapter::new(
+            Arc::new(StubHttp::default().with(
+                "http://127.0.0.1:8888/v1/models",
+                200,
+                json!({
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": "unsloth/Qwen3.5-4B-MTP-GGUF",
+                            "quant": "UD-Q4_K_XL",
+                            "context_length": 262144,
+                            "loaded": false
+                        },
+                        {
+                            "id": "Muse Glimer/Muse-Glimmer-1.5-30B-Uncensored-Q8_0",
+                            "context_length": 123648,
+                            "loaded": true
+                        }
+                    ]
+                }),
+            )),
+            Arc::new(FalseProbe),
+            "http://127.0.0.1:8888",
+        );
+        let snapshot = unsloth.snapshot().await;
+        assert!(snapshot.available);
+        assert_eq!(snapshot.models.len(), 2);
+        assert!(!snapshot.models[0].loaded);
+        assert_eq!(
+            snapshot.models[0].quantization.as_deref(),
+            Some("UD-Q4_K_XL")
+        );
+        assert_eq!(snapshot.models[0].context_length, Some(262144));
+        assert!(snapshot.models[1].loaded);
+        assert_eq!(snapshot.models[1].quantization, None);
     }
 
     async fn snapshot_unsupported(adapter: &dyn ProviderAdapter) -> Result<Value, GatewayError> {
