@@ -114,6 +114,7 @@ Configuration is environment-driven; the hub config file stays secret-free:
 | `AGENTLINK_OPENBOT_BRIDGE_TOKEN_FILE` | — | Bridge bearer token |
 | `AGENTLINK_OPENBOT_OPT_IN` | `0` | Local-scripts opt-in (`1`/`true`) |
 | `AGENTLINK_OPENBOT_AGENT` | — | Default OpenBot agent for Portal task payloads |
+| `AGENTLINK_PAIRING_ORIGIN` | — | Public HTTPS tunnel origin for the tray `pair.start` QR code |
 
 The OpenBot bridge is discovered from `%APPDATA%\OpenBotSupportBridge\http-bridge.json`
 (`origin`, loopback-only) with `http-bridge.key` as the bearer token, so the hub
@@ -244,19 +245,23 @@ existing remote scopes because the pairing record does not persist per-device
 scopes. Authentication reads expiry and revocation from SQLite for each
 request, so revocation takes effect on the next request.
 
-`DELETE /v1/devices/{id}` remains self-revocation. The tray's `pair.start`,
-`pair.cancel`, `pair.undo`, device rename, and administrative revoke IPC handlers
-are still placeholders, so a complete desktop-to-phone pairing flow has not
-been verified. The listener supplies the direct TCP peer to pairing rate
-limits; tunneled requests still appear as loopback until a trusted client
-address is passed through the remote ingress.
+`DELETE /v1/devices/{id}` remains self-revocation. The tray now wires
+`pair.start` (hub-only QR code, gated on `AGENTLINK_PAIRING_ORIGIN`),
+`pair.cancel`, and `devices.revoke` (administrative revoke) against the same
+state database, so a device can be revoked from the desktop and the revocation
+persists across restarts. `pair.undo` and device rename remain placeholders.
+The listener supplies the direct TCP peer to pairing rate limits; tunneled
+requests still appear as loopback until a trusted client address is passed
+through the remote ingress.
 
 Verification in this stage covers paired-token authentication, scope mapping,
 immediate rejection after revocation, oversized-token rejection, listener route
 mounting, and the existing owner-key behavior. A listener-level test redeems a
 phone code, calls the scoped Local AI API, lists the paired device, revokes its
-own token, and confirms the next scoped request is rejected. The tray pairing
-flow and external device connection remain unverified.
+own token, and confirms the next scoped request is rejected. An additional test
+drives the tray `pair.start`/`devices.revoke` handlers to prove administrative
+revocation denies only the selected device and survives a listener restart.
+The full external device connection flow remains unverified.
 
 - `cargo fmt --all -- --check` — pass.
 - `cargo check -p agentlink-hub` — pass.
