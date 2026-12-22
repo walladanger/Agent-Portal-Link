@@ -265,7 +265,8 @@ mod tests {
             .elapsed()
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("agentlink-confine-{unique}"));
+        let root =
+            agentlink_scratch::private_scratch_root().join(format!("agentlink-confine-{unique}"));
         std::fs::create_dir_all(root.join("src")).unwrap();
         let confined = confine_canonical(&root, Path::new("src/main.rs")).unwrap();
         assert!(!confined.resolved_symlinks);

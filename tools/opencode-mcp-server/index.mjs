@@ -227,7 +227,7 @@ async function resolveWindow(args) {
     filters.push(`$_.MainWindowTitle.IndexOf(${quotePowerShell(args.title_contains)}, [StringComparison]::OrdinalIgnoreCase) -ge 0`);
   }
   const script = [
-    `$matches = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and ${filters.join(" -and ")} } | Select-Object -First 2 @{n='pid';e={$_.Id}}, @{n='handle';e={$_.MainWindowHandle.ToInt64()}}, @{n='title';e={$_.MainWindowTitle}}, @{n='processName';e={$_.ProcessName}})`,
+    `$listed = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and ${filters.join(" -and ")} }); if ($listed.Count -gt 2) { $listed = @($listed[0..1]) }; $matches = @($listed | ForEach-Object { [pscustomobject]@{ pid = $_.Id; handle = $_.MainWindowHandle.ToInt64(); title = $_.MainWindowTitle; processName = $_.ProcessName } })`,
     "$matches | ConvertTo-Json -Depth 3 -Compress",
   ].join("; ");
   const output = await runPowerShell(script);
@@ -259,7 +259,7 @@ async function windowsTool(name, args) {
     const limit = args.limit === undefined ? 100 : args.limit;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new Error("limit must be an integer from 1 to 200.");
     const result = await runPowerShell(
-      `Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First ${limit} @{n='pid';e={$_.Id}}, @{n='handle';e={$_.MainWindowHandle.ToInt64()}}, @{n='title';e={$_.MainWindowTitle}}, @{n='processName';e={$_.ProcessName}} | ConvertTo-Json -Depth 3 -Compress`,
+      `$listed = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }); if ($listed.Count -gt ${limit}) { $listed = @($listed[0..(${limit} - 1)]) }; $listed | ForEach-Object { [pscustomobject]@{ pid = $_.Id; handle = $_.MainWindowHandle.ToInt64(); title = $_.MainWindowTitle; processName = $_.ProcessName } } | ConvertTo-Json -Depth 3 -Compress`,
     );
     return result || "[]";
   }
@@ -310,7 +310,7 @@ async function windowsTool(name, args) {
         `$window = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]${target.handle})`,
         "if ($null -eq $window) { throw 'Could not access the selected window through UI Automation.' }",
         `$condition = ${condition}`,
-        `$items = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) | Select-Object -First ${limit} @{n='name';e={$_.Current.Name}}, @{n='automationId';e={$_.Current.AutomationId}}, @{n='controlType';e={$_.Current.ControlType.ProgrammaticName}}, @{n='enabled';e={$_.Current.IsEnabled}}, @{n='offscreen';e={$_.Current.IsOffscreen}})`,
+        `$found = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)); if ($found.Count -gt ${limit}) { $found = @($found[0..(${limit} - 1)]) }; $items = @($found | ForEach-Object { [pscustomobject]@{ name = $_.Current.Name; automationId = $_.Current.AutomationId; controlType = $_.Current.ControlType.ProgrammaticName; enabled = $_.Current.IsEnabled; offscreen = $_.Current.IsOffscreen } })`,
         "$items | ConvertTo-Json -Depth 4 -Compress",
       ].join("; "));
     }

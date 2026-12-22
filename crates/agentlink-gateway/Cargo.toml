@@ -7,6 +7,7 @@ description = "Runtime gateway for Agent Link Companion: phone WebSocket, ACP re
 publish = false
 
 [dependencies]
+agentlink-scratch = { path = "../agentlink-scratch" }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["json", "ws"] }
 futures = "0.3"
@@ -18,7 +19,9 @@ deranged = "=0.5.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "1.0"
-time = { version = "=0.3.45", features = ["formatting", "parsing"] }
+# 0.3.47 closes GHSA-r6v5-fh4h-64xc (RFC 2822 stack exhaustion). Pinned below
+# 0.3.48, which fails to compile. MSRV is 1.88; rust-toolchain.toml is newer.
+time = { version = "=0.3.47", features = ["formatting", "parsing"] }
 tokio = { version = "=1.53.3", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 uuid = { version = "=1.20.0", features = ["v4"] }

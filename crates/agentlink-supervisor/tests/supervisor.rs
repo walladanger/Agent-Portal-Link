@@ -19,7 +19,7 @@ use agentlink_supervisor::{
 static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = agentlink_scratch::private_scratch_root().join(format!(
         "agentlink-supervisor-{}-{}-{}",
         std::process::id(),
         SystemTime::now()

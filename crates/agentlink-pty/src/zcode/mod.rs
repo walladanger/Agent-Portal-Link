@@ -357,7 +357,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("agentlink-zcode-{nanos}"));
+        let dir =
+            agentlink_scratch::private_scratch_root().join(format!("agentlink-zcode-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         let env = ready_env(&dir);
         let report = ZcodeAdapter.detect(&env);
@@ -373,7 +374,7 @@ mod tests {
             .unwrap();
         assert_eq!(plan.args, vec!["server".to_string()]);
         assert!(plan.no_window);
-        let outside = std::env::temp_dir();
+        let outside = agentlink_scratch::private_scratch_root();
         let err = ZcodeAdapter
             .launch_plan(&report, &outside, &[root])
             .unwrap_err();
@@ -387,7 +388,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("agentlink-zcode-login-{nanos}"));
+        let dir = agentlink_scratch::private_scratch_root()
+            .join(format!("agentlink-zcode-login-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         let mut env = ready_env(&dir);
         env.files.clear();
@@ -405,7 +407,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("agentlink-zcode-node-{nanos}"));
+        let dir =
+            agentlink_scratch::private_scratch_root().join(format!("agentlink-zcode-node-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         let mut env = ready_env(&dir);
         env.outputs.insert(
@@ -428,7 +431,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("agentlink-zcode-old-{nanos}"));
+        let dir =
+            agentlink_scratch::private_scratch_root().join(format!("agentlink-zcode-old-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         let mut env = ready_env(&dir);
         env.outputs.insert(
@@ -451,7 +455,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("agentlink-zcode-bundle-{nanos}"));
+        let dir = agentlink_scratch::private_scratch_root()
+            .join(format!("agentlink-zcode-bundle-{nanos}"));
         let cjs = dir
             .join("local")
             .join("Programs")

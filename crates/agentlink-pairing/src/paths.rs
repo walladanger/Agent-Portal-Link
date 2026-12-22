@@ -60,7 +60,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("agentlink-paths-{n}"));
+        let path = agentlink_scratch::private_scratch_root().join(format!("agentlink-paths-{n}"));
         std::fs::create_dir_all(&path).unwrap();
         path
     }

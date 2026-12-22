@@ -106,7 +106,8 @@ async fn live_local_ai_and_agent_adapters_report_real_state() {
         },
     );
 
-    let log_dir = std::env::temp_dir().join(format!("agentlink-live-{}", std::process::id()));
+    let log_dir = agentlink_scratch::private_scratch_root()
+        .join(format!("agentlink-live-{}", std::process::id()));
     std::fs::create_dir_all(&log_dir).unwrap();
     let state = RemoteState::new(
         Arc::new(ChainAuthenticator::new(vec![Arc::new(

@@ -166,7 +166,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("agentlink-pty-backup-{nanos}"));
+        let root =
+            agentlink_scratch::private_scratch_root().join(format!("agentlink-pty-backup-{nanos}"));
         let dest = root.join("agents").join("zcode.toml");
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         fs::write(&dest, b"old = true\n").unwrap();

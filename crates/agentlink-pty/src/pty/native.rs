@@ -138,7 +138,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("agentlink-pty-real-{nanos}"));
+        let root =
+            agentlink_scratch::private_scratch_root().join(format!("agentlink-pty-real-{nanos}"));
         let cwd = root.join("work");
         fs::create_dir_all(&cwd).unwrap();
         let mut spec = PtySpec::new("/bin/sh", cwd.clone(), vec![root.clone()]);
@@ -202,7 +203,7 @@ mod windows_tests {
     #[test]
     #[ignore = "ConPTY echo requires an interactive console; runs in CI"]
     fn cmd_exe_echoes_keystrokes() {
-        let cwd = std::env::temp_dir();
+        let cwd = agentlink_scratch::private_scratch_root();
         let spec = super::super::windows_cmd_spec(cwd.clone(), vec![cwd]);
         let session = open(
             spec,

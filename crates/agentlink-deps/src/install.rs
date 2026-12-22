@@ -82,11 +82,14 @@ pub struct WindowsElevator;
 #[cfg(windows)]
 impl Elevator for WindowsElevator {
     fn run_elevated(&self, plan: &ElevationPlan) -> Result<CommandOutput, DepsError> {
-        let dir = std::env::temp_dir().join("agentlink");
-        std::fs::create_dir_all(&dir).map_err(|err| DepsError::io(&dir, err))?;
-        let script_path = dir.join("install-dependencies.ps1");
-        std::fs::write(&script_path, &plan.script)
-            .map_err(|err| DepsError::io(&script_path, err))?;
+        let scratch = agentlink_scratch::ScratchDir::unique("deps-install")
+            .map_err(|err| DepsError::message(format!("scratch dir: {err}")))?;
+        let script_path = agentlink_scratch::write_private_file(
+            scratch.path(),
+            "install-dependencies.ps1",
+            plan.script.as_bytes(),
+        )
+        .map_err(|err| DepsError::io(scratch.path(), err))?;
         let launch = windows_uac_command(&script_path);
         crate::runner::StdCommandRunner.run(&launch)
     }

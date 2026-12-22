@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 agentlink-agents = { path = "../agentlink-agents" }
+agentlink-scratch = { path = "../agentlink-scratch" }
 serde = { version = "1.0.210", features = ["derive"] }
 thiserror = "1.0.64"
 tokio = { version = "1.41.1", features = ["fs", "io-util", "macros", "process", "rt", "rt-multi-thread", "sync", "time"] }

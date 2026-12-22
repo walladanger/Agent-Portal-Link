@@ -9,7 +9,7 @@ use agentlink_agents::{
 };
 
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = agentlink_scratch::private_scratch_root().join(format!(
         "agentlink-agents-{}-{}",
         std::process::id(),
         SystemTime::now()

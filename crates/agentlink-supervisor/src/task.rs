@@ -95,10 +95,8 @@ pub fn register_hub_logon_task(task: &HubLogonTask) -> Result<(), SupervisorErro
     // Task Scheduler wants UTF-16 LE with a BOM.
     wide.insert(0, 0xFEFF);
     let bytes: Vec<u8> = wide.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-    let dir = std::env::temp_dir().join("agentlink-task");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("hub-task.xml");
-    std::fs::write(&path, bytes)?;
+    let scratch = agentlink_scratch::ScratchDir::unique("hub-logon-task")?;
+    let path = agentlink_scratch::write_private_file(scratch.path(), "hub-task.xml", &bytes)?;
     let status = std::process::Command::new("schtasks")
         .args(schtasks_create_args(&path))
         .status()?;
