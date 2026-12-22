@@ -1,0 +1,110 @@
+name: Windows installer
+
+# Builds the unsigned per-user Windows 11 installer (NSIS setup .exe) and the
+# portable agentlink-hub.exe, and uploads both as one workflow artifact.
+#
+# Runs only when started by hand (Actions > Windows installer > Run workflow)
+# or when a v*.*.* tag is pushed, so it does not use runner time on every push.
+# It does not publish a GitHub Release, sign anything, or touch the updater
+# feed. Tests run in ci.yml, so they are not repeated here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version number without a leading v
+        required: true
+        default: "0.1.0"
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    name: Unsigned Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $version = $env:INPUT_VERSION
+          } else {
+            $version = $env:REF_NAME
+          }
+          if ($version.StartsWith("v")) { $version = $version.Substring(1) }
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "version must be major.minor.patch, got '$version'"
+          }
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      # Same pinned action as ci.yml. The toolchain itself comes from
+      # rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+
+      - name: Verify the workspace manifest loads
+        shell: pwsh
+        run: ./packaging/ensure-workspace.ps1
+
+      - name: Release-build the hub
+        run: cargo build --release --locked -p agentlink-hub
+
+      - name: Stage payload
+        shell: pwsh
+        run: ./packaging/stage-payload.ps1
+
+      - name: Find or install NSIS
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "$env:ProgramFiles\NSIS\makensis.exe",
+            "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          )
+          $makensis = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed" }
+            $makensis = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $makensis) { throw "makensis.exe not found after install" }
+          "MAKENSIS=$makensis" >> $env:GITHUB_ENV
+
+      - name: Build the installer and portable exe
+        shell: pwsh
+        run: |
+          $out = Join-Path $PWD "dist\out"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $setup = Join-Path $out "AgentLinkCompanion-$env:APP_VERSION-unsigned-setup.exe"
+          & $env:MAKENSIS "-DVERSION=$env:APP_VERSION" "-DPAYLOAD=$PWD\dist\payload" "-DOUTFILE=$setup" "installer\nsis\agent-link-companion.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+          Copy-Item "target\release\agentlink-hub.exe" (Join-Path $out "agentlink-hub-$env:APP_VERSION-portable.exe")
+          Get-ChildItem $out -Filter *.exe | Sort-Object Name | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content (Join-Path $out "SHA256SUMS.txt") -Encoding ascii
+          Get-Content (Join-Path $out "SHA256SUMS.txt")
+
+      - name: Upload installer
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: agent-link-companion-windows-${{ steps.version.outputs.version }}
+          path: dist/out/
+          if-no-files-found: error
+          retention-days: 30
