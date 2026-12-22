@@ -1335,6 +1335,43 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+
+        // Prove the watcher keeps draining after the lag: a `reconcile_exited();
+        // break` would pass the assertions above but never process this later
+        // Exited event, leaving the second runtime in the map. Insert a second
+        // exited runtime and send its exit frame; the watcher must remove it.
+        let second_id = "second-exit".to_string();
+        let second_spill = replay_dir.join(format!("{second_id}.replay.jsonl"));
+        std::fs::write(&second_spill, b"{\"t\":\"state\"}\n").unwrap();
+        let second_entry = crate::runtime::RuntimeEntry::exited_for_test(&second_id, &replay_dir);
+        inner
+            .runtimes
+            .lock()
+            .await
+            .insert(second_id.clone(), second_entry);
+        let _ = inner.events.send(GatewayEvent::RuntimeState {
+            runtime_id: second_id.clone(),
+            state: crate::protocol_shim::RuntimeState::Exited,
+            last_seq: 0,
+            owner_device: "dev".into(),
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while inner.runtimes.lock().await.contains_key(&second_id) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "watcher did not keep draining after the lag: second exited runtime was not removed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while second_spill.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "second spill file was not deleted"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         watcher.abort();
     }
 }
