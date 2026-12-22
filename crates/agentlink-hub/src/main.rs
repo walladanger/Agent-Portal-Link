@@ -7,6 +7,7 @@
 //! `/v1/health`, and the remote ingress on `hub.remote_port` (default 18766),
 //! belong to `agentlink-gateway`.
 
+mod pairing;
 mod remote;
 mod wiring;
 
@@ -100,6 +101,14 @@ async fn run(args: Args) -> Result<(), Error> {
     let store = Arc::new(loaded);
     let api = AdminApi::new(Arc::clone(&store));
     wiring::register_placeholders(&api);
+    match pairing::open(state.path(), &log_dir, &config) {
+        Ok(service) => {
+            pairing::register(&api, service, env::var("AGENTLINK_PAIRING_ORIGIN").ok());
+        }
+        Err(error) => {
+            tracing::error!(%error, "device pairing unavailable");
+        }
+    }
 
     fs::write(paths.endpoint_file.clone(), paths.endpoint.display_name())?;
 
