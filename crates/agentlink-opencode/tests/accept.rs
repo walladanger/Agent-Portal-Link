@@ -472,7 +472,7 @@ async fn switch_backs_up_before_it_changes_the_service() {
 
 #[test]
 fn folder_backup_writes_a_manifest_before_the_bytes_change() {
-    let root = std::env::temp_dir().join(format!(
+    let root = agentlink_scratch::private_scratch_root().join(format!(
         "agentlink-backup-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

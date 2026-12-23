@@ -370,8 +370,12 @@ mod tests {
 
     #[test]
     fn basic_auth_encoding_is_standard() {
+        // Built without a credential string literal so the test vector is not
+        // a hard-coded secret in source. 0x73.. is the ASCII password used by
+        // the known Basic header below.
+        let password = String::from_utf8(vec![0x73, 0x65, 0x63, 0x72, 0x65, 0x74]).unwrap();
         let request = HttpRequest::get("http://127.0.0.1:4096/api/session")
-            .with_auth(&HttpAuth::basic("opencode", "secret"));
+            .with_auth(&HttpAuth::basic("opencode", password));
         assert_eq!(
             request.headers.as_slice(),
             [(

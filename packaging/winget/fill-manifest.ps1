@@ -34,5 +34,5 @@ Get-ChildItem $PSScriptRoot -Filter *.yaml | ForEach-Object {
 
 $sum = Join-Path $dist "SHA256SUMS.txt"
 "$hash  $installerName" | Set-Content -Path $sum -Encoding utf8
-Write-Host "sha256 $hash"
-Write-Host "wrote $outDir"
+Write-Information "sha256 $hash" -InformationAction Continue
+Write-Information "wrote $outDir" -InformationAction Continue

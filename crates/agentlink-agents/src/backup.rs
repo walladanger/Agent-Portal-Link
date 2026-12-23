@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn backs_up_before_a_change_and_records_the_hash() {
-        let root = std::env::temp_dir().join(format!(
+        let root = agentlink_scratch::private_scratch_root().join(format!(
             "agentlink-backup-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

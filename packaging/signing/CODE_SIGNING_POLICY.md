@@ -1,7 +1,7 @@
 # Code signing policy
 
 Project: Agent Link Companion  
-Repository: https://github.com/walladanger/agent-link-companion  
+Repository: <https://github.com/walladanger/agent-link-companion>  
 License: MIT (workspace assumption; the spec's license question is still open)  
 Status: unsigned builds only, until the repository is public and SignPath Foundation accepts the project.
 

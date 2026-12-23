@@ -33,4 +33,4 @@ Do not attach it to a GitHub Release and do not point the updater endpoint at it
 Unsigned installers are manual downloads only.
 "@ | Set-Content -Path $warning -Encoding utf8
 }
-Write-Host "wrote $out"
+Write-Information "wrote $out" -InformationAction Continue

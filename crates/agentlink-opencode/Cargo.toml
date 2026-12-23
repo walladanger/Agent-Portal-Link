@@ -23,9 +23,12 @@ url = "2"
 urlencoding = "2"
 
 [dev-dependencies]
+agentlink-scratch = { path = "../agentlink-scratch" }
 axum = { version = "0.8", features = ["json", "macros"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-rqrr = "0.8"
+# rqrr 0.10 uses lru 0.16. 0.16.3 closes GHSA-rhfx-m35p-ff5j.
+lru = "0.16.3"
+rqrr = "0.10.1"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time", "io-util"] }
 urlencoding = "2"

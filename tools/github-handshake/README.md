@@ -52,7 +52,7 @@ labeled `agent-handshake-done` and closed.
 
 ## Tests
 
-```
+```console
 node --test tools/github-handshake/
 ```
 

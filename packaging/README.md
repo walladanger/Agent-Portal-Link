@@ -3,7 +3,7 @@
 Unsigned Windows distribution for Agent Link Companion. Signing waits on a public repository. See `signing/SIGNPATH.md`.
 
 | Path | What it is |
-|---|---|
+| --- | --- |
 | `signing/` | SignPath route and the code signing policy. Application not submitted. |
 | `updater/` | Tauri updater design. Unsigned `latest.json` is not an update source. |
 | `tauri/` | Bundle override for the tray app. That app is not edited from here. |

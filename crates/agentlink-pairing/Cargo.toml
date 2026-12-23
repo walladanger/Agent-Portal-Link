@@ -26,6 +26,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 keyring = "3"
 
 [dev-dependencies]
+agentlink-scratch = { path = "../agentlink-scratch" }
 axum = { version = "0.8", features = ["ws", "json", "macros"] }
 futures-util = "0.3"
 serde_json = "1"

@@ -207,9 +207,12 @@ mod tests {
         );
         let out = redact(line);
         for secret in secrets {
-            assert!(!out.contains(secret), "{secret} leaked in {out}");
+            assert!(!out.contains(secret), "a known secret survived redaction");
         }
-        assert!(!out.contains("tunnel-secret-value"), "{out}");
+        assert!(
+            !out.contains("tunnel-secret-value"),
+            "a tunnel secret survived redaction"
+        );
         assert!(out.contains("[redacted]"), "{out}");
     }
 }

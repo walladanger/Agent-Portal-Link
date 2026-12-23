@@ -21,20 +21,20 @@ Identify identity, current repository/working directory, branch and commit, unco
 
 ## 4. Authoritative repositories and production trackers
 
-- Agent Link Companion: https://github.com/walladanger/agent-link-companion
-  - Production issue #8: https://github.com/walladanger/agent-link-companion/issues/8
-  - Gateway PR #9: https://github.com/walladanger/agent-link-companion/pull/9
-  - Shared API contract PR #10: https://github.com/walladanger/agent-link-companion/pull/10
-  - Restricted handshake PR #11: https://github.com/walladanger/agent-link-companion/pull/11
-- Agent Portal: https://github.com/walladanger/agent-portal
-  - Production issue #27: https://github.com/walladanger/agent-portal/issues/27
-  - Local AI Manager PR #32: https://github.com/walladanger/agent-portal/pull/32
-  - Project navigation PR #34: https://github.com/walladanger/agent-portal/pull/34
-- OpenBot: https://github.com/walladanger/openbot
-  - Production issue #12: https://github.com/walladanger/openbot/issues/12
-  - Remote bridge PR #13: https://github.com/walladanger/openbot/pull/13
-  - Support bridge PR #5: https://github.com/walladanger/openbot/pull/5
-  - Operations Center PR #8: https://github.com/walladanger/openbot/pull/8
+- Agent Link Companion: <https://github.com/walladanger/agent-link-companion>
+  - Production issue #8: <https://github.com/walladanger/agent-link-companion/issues/8>
+  - Gateway PR #9: <https://github.com/walladanger/agent-link-companion/pull/9>
+  - Shared API contract PR #10: <https://github.com/walladanger/agent-link-companion/pull/10>
+  - Restricted handshake PR #11: <https://github.com/walladanger/agent-link-companion/pull/11>
+- Agent Portal: <https://github.com/walladanger/agent-portal>
+  - Production issue #27: <https://github.com/walladanger/agent-portal/issues/27>
+  - Local AI Manager PR #32: <https://github.com/walladanger/agent-portal/pull/32>
+  - Project navigation PR #34: <https://github.com/walladanger/agent-portal/pull/34>
+- OpenBot: <https://github.com/walladanger/openbot>
+  - Production issue #12: <https://github.com/walladanger/openbot/issues/12>
+  - Remote bridge PR #13: <https://github.com/walladanger/openbot/pull/13>
+  - Support bridge PR #5: <https://github.com/walladanger/openbot/pull/5>
+  - Operations Center PR #8: <https://github.com/walladanger/openbot/pull/8>
 
 Verify current repository state before relying on historical PR status.
 

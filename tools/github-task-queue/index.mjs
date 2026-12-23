@@ -67,8 +67,9 @@ function resolveWindowsShim(shimPath) {
   const content = readFileSync(shimPath, "utf8");
   const re = /"%(?:~dp0|dp0%)[\\/]?([^"\r\n]+?\.(?:mjs|cjs|js|exe))"/gi;
   let nativeExe = null;
-  let match;
-  while ((match = re.exec(content)) !== null) {
+  for (;;) {
+    const match = re.exec(content);
+    if (match === null) break;
     const candidate = resolve(shimDir, match[1].replace(/[\\/]+/g, join("a", "b").slice(1, -1)));
     if (!existsSync(candidate)) continue;
     const ext = extname(candidate).toLowerCase();
@@ -76,7 +77,7 @@ function resolveWindowsShim(shimPath) {
     if (!/(?:^|[\\/])node\.exe$/i.test(candidate)) nativeExe ??= candidate;
   }
   if (nativeExe) return { command: nativeExe, prefixArgs: [] };
-  const siblingExe = shimPath.slice(0, -extname(shimPath).length) + ".exe";
+  const siblingExe = `${shimPath.slice(0, -extname(shimPath).length)}.exe`;
   if (existsSync(siblingExe)) return { command: siblingExe, prefixArgs: [] };
   throw new Error(
     `Cannot resolve ${shimPath} to a native executable or JS entrypoint without a shell; set OPENCODE_BIN to the actual binary or entrypoint`,
@@ -120,7 +121,7 @@ export function runOpencode(
     windowsHide: true,
   });
   if (r.error) throw r.error;
-  const combined = (r.stdout || "") + (r.stderr ? "\n--- stderr ---\n" + r.stderr : "");
+  const combined = `${r.stdout || ""}${r.stderr ? `\n--- stderr ---\n${r.stderr}` : ""}`;
   return redactSecrets(combined);
 }
 
@@ -147,7 +148,7 @@ function main() {
   function loadTasks() { return JSON.parse(readFileSync(TASK_STORE, "utf8")); }
   function saveTasks(t) { writeFileSync(TASK_STORE, JSON.stringify(t, null, 2)); }
   function audit(entry) {
-    appendFileSync(AUDIT_LOG, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n");
+    appendFileSync(AUDIT_LOG, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`);
   }
 
   function gh(args) {

@@ -391,10 +391,9 @@ fn verify_owner_only(path: &std::path::Path) -> Result<(), GatewayError> {
 #[cfg(windows)]
 fn read_dacl_sddl(path: &std::path::Path) -> Result<String, GatewayError> {
     let icacls = system_binary("icacls.exe");
-    let out_file = std::env::temp_dir().join(format!(
-        "agentlink-acl-{}.sddl",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let scratch = agentlink_scratch::ScratchDir::unique("owner-key-acl")
+        .map_err(|error| GatewayError::Internal(format!("owner key ACL: scratch dir: {error}")))?;
+    let out_file = scratch.path().join("owner.sddl");
     let output = std::process::Command::new(&icacls)
         .arg(path)
         .arg("/save")
@@ -405,7 +404,7 @@ fn read_dacl_sddl(path: &std::path::Path) -> Result<String, GatewayError> {
             GatewayError::Internal(format!("owner key ACL: icacls unavailable: {error}"))
         })?;
     let saved = std::fs::read(&out_file);
-    let _ = std::fs::remove_file(&out_file);
+    drop(scratch);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = stderr.trim();
@@ -587,7 +586,8 @@ mod owner_key_tests {
 
     #[tokio::test]
     async fn load_or_create_writes_once_and_reloads() {
-        let dir = std::env::temp_dir().join(format!("agentlink-owner-key-{}", std::process::id()));
+        let dir = agentlink_scratch::private_scratch_root()
+            .join(format!("agentlink-owner-key-{}", std::process::id()));
         let _ = std::fs::remove_file(&dir);
         let path = dir.join("v1-api.key");
         let first = OwnerKeyAuthenticator::load_or_create(&path).unwrap();
@@ -627,8 +627,8 @@ mod owner_key_permission_tests {
     use std::path::PathBuf;
 
     fn temp_key(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("agentlink-key-acl-{name}-{}", std::process::id()));
+        let dir = agentlink_scratch::private_scratch_root()
+            .join(format!("agentlink-key-acl-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("v1-api.key")

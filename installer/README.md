@@ -3,7 +3,7 @@
 Per-user Windows installer for Agent Link Companion. No administrator rights to install. Administrator is a later, separate step for the firewall rule, and only after the command is shown.
 
 | File | Role |
-|---|---|
+| --- | --- |
 | `nsis/agent-link-companion.nsi` | The installer the release workflow builds. |
 | `nsis/hooks.nsh` | Hooks for Tauri's NSIS template, when the tray package exists. |
 | `msi/Package.wxs` | Optional WiX authoring. Not compiled on this branch. |

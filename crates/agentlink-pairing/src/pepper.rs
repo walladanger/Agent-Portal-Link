@@ -158,7 +158,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("agentlink-pepper-{n}"));
+        let path = agentlink_scratch::private_scratch_root().join(format!("agentlink-pepper-{n}"));
         let store = FilePepper::new(&path);
         let first = store.pepper().unwrap();
         let second = store.pepper().unwrap();

@@ -10,7 +10,7 @@ The spec's no-pay rule excludes Azure Artifact Signing (about $9.99 per month), 
 
 ## What has to be true before applying
 
-Checked against SignPath's published conditions (https://signpath.org/terms.html). Items marked unverified were not re-confirmed against the live page from this build.
+Checked against SignPath's published conditions (<https://signpath.org/terms.html>). Items marked unverified were not re-confirmed against the live page from this build.
 
 1. The repository is public.
 2. The license is OSI-approved. This workspace uses MIT. The spec still has an open question (MIT or Apache-2.0). MIT is the assumption used here.

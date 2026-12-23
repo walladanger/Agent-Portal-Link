@@ -16,4 +16,5 @@ thiserror = "1"
 toml = "0.8"
 
 [dev-dependencies]
+agentlink-scratch = { path = "../agentlink-scratch" }
 serde_json = "1"

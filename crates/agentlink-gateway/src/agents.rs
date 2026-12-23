@@ -573,8 +573,8 @@ mod tests {
     }
 
     fn temp_root(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("agentlink-agents-{name}-{}", std::process::id()));
+        let dir = agentlink_scratch::private_scratch_root()
+            .join(format!("agentlink-agents-{name}-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("apps")).unwrap();
         dir
     }

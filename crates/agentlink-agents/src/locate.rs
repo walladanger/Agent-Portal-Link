@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn finds_npm_scoop_and_programs_before_using_path() {
-        let root = std::env::temp_dir().join(format!(
+        let root = agentlink_scratch::private_scratch_root().join(format!(
             "agentlink-locate-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn finds_the_documented_zcode_bundle() {
-        let root = std::env::temp_dir().join(format!(
+        let root = agentlink_scratch::private_scratch_root().join(format!(
             "agentlink-zcode-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

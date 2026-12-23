@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn plan_is_a_yellow_agent_link_console_and_does_not_run() {
-        let marker = std::env::temp_dir().join(format!(
+        let marker = agentlink_scratch::private_scratch_root().join(format!(
             "agentlink-console-should-not-exist-{}",
             std::process::id()
         ));

@@ -189,7 +189,8 @@ mod tests {
 
     #[test]
     fn file_store_survives_a_reopen() {
-        let dir = std::env::temp_dir().join(format!("agentlink-assign-{}", std::process::id()));
+        let dir = agentlink_scratch::private_scratch_root()
+            .join(format!("agentlink-assign-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("assignments.json");
         {
@@ -213,7 +214,8 @@ mod tests {
 
     #[test]
     fn file_store_accepts_a_utf8_bom() {
-        let dir = std::env::temp_dir().join(format!("agentlink-assign-bom-{}", std::process::id()));
+        let dir = agentlink_scratch::private_scratch_root()
+            .join(format!("agentlink-assign-bom-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("assignments.json");
@@ -229,7 +231,8 @@ mod tests {
 
     #[test]
     fn file_store_rejects_corrupt_state() {
-        let dir = std::env::temp_dir().join(format!("agentlink-assign-bad-{}", std::process::id()));
+        let dir = agentlink_scratch::private_scratch_root()
+            .join(format!("agentlink-assign-bad-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("assignments.json");
@@ -240,8 +243,8 @@ mod tests {
 
     #[test]
     fn file_store_leaves_in_memory_state_unchanged_when_rename_fails() {
-        let dir =
-            std::env::temp_dir().join(format!("agentlink-assign-fail-{}", std::process::id()));
+        let dir = agentlink_scratch::private_scratch_root()
+            .join(format!("agentlink-assign-fail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("assignments.json");
         let store = FileAssignmentStore::open(&path).unwrap();

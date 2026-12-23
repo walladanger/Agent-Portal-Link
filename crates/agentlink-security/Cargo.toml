@@ -19,6 +19,9 @@ thiserror = "1"
 toml = "0.8"
 zeroize = "1"
 
+[dev-dependencies]
+agentlink-scratch = { path = "../agentlink-scratch" }
+
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 windows = { version = "0.58", features = [

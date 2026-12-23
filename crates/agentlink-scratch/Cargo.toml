@@ -1,0 +1,10 @@
+[package]
+name = "agentlink-scratch"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Per-user scratch directories that stay out of the shared temporary folder"
+publish = false
+
+[dependencies]
+getrandom = "0.2"

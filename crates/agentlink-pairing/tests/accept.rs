@@ -248,7 +248,7 @@ fn expired_code_is_rejected_and_sqlite_round_trips() {
         .unwrap_err();
     assert_eq!(err.to_string(), "expired");
 
-    let dir = std::env::temp_dir().join(format!(
+    let dir = agentlink_scratch::private_scratch_root().join(format!(
         "agentlink-pairing-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

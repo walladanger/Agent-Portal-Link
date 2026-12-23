@@ -15,6 +15,9 @@ thiserror = "1.0.64"
 toml = "0.8.19"
 tracing = "0.1.40"
 
+[dev-dependencies]
+agentlink-scratch = { path = "../agentlink-scratch" }
+
 [[bin]]
 name = "fake-acp-agent"
 path = "src/bin/fake_acp_agent.rs"

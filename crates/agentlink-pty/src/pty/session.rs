@@ -430,7 +430,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("agentlink-pty-{nanos}"));
+        let root = agentlink_scratch::private_scratch_root().join(format!("agentlink-pty-{nanos}"));
         let cwd = root.join("work");
         fs::create_dir_all(&cwd).unwrap();
         let spec = PtySpec::new("echo", cwd, vec![root]);
@@ -495,9 +495,14 @@ mod tests {
         let seq = session.last_seq();
         session.handle_phone(&PhoneToHub::Ack { seq }).unwrap();
         assert!(session.replay(0).iter().all(|f| f.seq() > seq));
-        let outside = PtySpec::new("echo", std::env::temp_dir(), vec![cwd.clone()]);
-        // temp dir is the parent of cwd's parent... scratch cwd is root/work, allowed is root.
-        // Using temp_dir as cwd with allowed = cwd (the work dir) must fail if temp_dir is not inside work.
+        let outside = PtySpec::new(
+            "echo",
+            agentlink_scratch::private_scratch_root(),
+            vec![cwd.clone()],
+        );
+        // The private scratch root is the parent of this work directory.
+        // Using that root as cwd, with the work directory as the only allowed
+        // root, must fail.
         match PtySession::open_echo(outside, ManualClock::new(0)) {
             Err(PtyError::CwdNotAllowed) => {}
             Err(err) => panic!("unexpected error: {err}"),

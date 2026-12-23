@@ -50,7 +50,7 @@ function main() {
 
   function load() { return JSON.parse(readFileSync(STORE, "utf8")); }
   function save(s) { writeFileSync(STORE, JSON.stringify(s, null, 2)); }
-  function audit(entry) { appendFileSync(AUDIT, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n"); }
+  function audit(entry) { appendFileSync(AUDIT, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`); }
   function gh(args) { return execFileSync("gh", args, { encoding: "utf8", windowsHide: true, timeout: 30000 }); }
 
   // Fetch fresh issue metadata with the immutable numeric author id and

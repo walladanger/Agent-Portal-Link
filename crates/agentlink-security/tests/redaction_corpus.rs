@@ -16,7 +16,7 @@ fn corpus_file_has_zero_secret_hits() {
     {
         assert!(
             !redacted.contains(secret),
-            "secret `{secret}` survived redaction:\n{redacted}"
+            "a corpus secret survived redaction"
         );
     }
     assert!(redacted.contains("127.0.0.1:18765"));

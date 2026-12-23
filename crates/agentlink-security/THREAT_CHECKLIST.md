@@ -3,7 +3,7 @@
 Source: Agent Link Companion design spec, Security table. Status is what this crate does on its own. "Ready to wire" means the hub must call the function. Rows that need a real Windows session are called out.
 
 | Risk | Control in this crate | Status |
-|---|---|---|
+| --- | --- | --- |
 | Stolen QR photo or screenshot | 160-bit pairing code, 5 minute TTL, single use. Reuse answers 401 `expired`. Phone confirm screen and the tray Undo toast belong to the phone app and the tray. | Ready to wire |
 | Brute-forcing pairing | Five failed redeems per client inside one minute arm a 10 minute lockout. The sixth request is 429 and does not consume a valid code. Failure text is `unauthorized`, `expired`, or `locked`, never the code. | Implemented |
 | Lost or stolen phone | 256-bit `alk_` device token, returned once. Stored form is SHA-256 with a pepper from Credential Manager. Live socket close is the hub's job when it deletes the hash. | Ready to wire |

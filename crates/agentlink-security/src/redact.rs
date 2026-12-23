@@ -396,16 +396,13 @@ mod tests {
         for line in &lines {
             let out = redact_text(line);
             for secret in secrets {
-                assert!(
-                    !out.contains(secret),
-                    "secret {secret} survived in `{line}` -> `{out}`"
-                );
+                assert!(!out.contains(secret), "a known secret survived redaction");
             }
             assert!(
                 !out.contains("cfid_identifiervalue1234567890"),
-                "access client id survived: {out}"
+                "an access client id survived redaction"
             );
-            assert!(!out.contains("MIIEsecret"), "pem body survived: {out}");
+            assert!(!out.contains("MIIEsecret"), "a pem body survived redaction");
         }
     }
 

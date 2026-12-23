@@ -249,7 +249,7 @@ runs).
 
 ## Reproducing
 
-```
+```console
 cargo test -p agentlink-gateway          # 65 unit + 18 integration tests (F1–F5 regressions)
 cargo test --workspace                   # full suite, green
 cargo clippy --all-targets -- -D warnings
